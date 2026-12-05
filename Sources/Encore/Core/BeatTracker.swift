@@ -159,40 +159,53 @@ final class BeatTracker: @unchecked Sendable {
     }
 }
 
-/// Tempos of tracks Encore has heard, so a mix can match them next time.
+/// Tempos (and where the beats fall) of tracks Encore has heard, so a later
+/// mix into them can match the tempo and start on one of their beats.
 @MainActor
 final class TempoStore {
     static let shared = TempoStore()
-    private var tempos: [String: Double]
+    /// id: [bpm, beat phase in seconds of video time (0 ..< 60/bpm)]
+    private var tempos: [String: [Double]]
     private var pending: (id: String, values: [Double]) = ("", [])
 
     private init() {
-        tempos = UserDefaults.standard.dictionary(forKey: "trackTempos") as? [String: Double] ?? [:]
+        tempos = UserDefaults.standard.dictionary(forKey: "trackTempos2") as? [String: [Double]] ?? [:]
     }
 
-    func bpm(for id: String) -> Double? { tempos[id] }
+    func bpm(for id: String) -> Double? { tempos[id]?.first }
 
-    /// Records a confident estimate; a tempo is kept once three in a row agree.
-    func observe(id: String, bpm: Double) {
-        guard !id.isEmpty else { return }
+    /// Where in the video a beat falls (any beat; the grid repeats every 60/bpm s).
+    func beatPhase(for id: String) -> Double? {
+        guard let v = tempos[id], v.count > 1 else { return nil }
+        return v[1]
+    }
+
+    /// Records a confident estimate (`beatAt`: the video time of a beat); a
+    /// tempo is kept once three readings in a row agree.
+    func observe(id: String, bpm: Double, beatAt: Double) {
+        guard !id.isEmpty, bpm > 0 else { return }
         if pending.id != id { pending = (id, []) }
         pending.values.append(bpm)
         if pending.values.count > 6 { pending.values.removeFirst() }
         let recent = pending.values.suffix(3)
         guard recent.count == 3, let lo = recent.min(), let hi = recent.max(), hi / lo < 1.02 else { return }
         let value = recent.reduce(0, +) / 3
-        if let old = tempos[id], abs(old - value) / value < 0.01 { return }
-        tempos[id] = value
+        let period = 60 / value
+        let phase = (beatAt.truncatingRemainder(dividingBy: period) + period).truncatingRemainder(dividingBy: period)
+        if let old = tempos[id], abs(old[0] - value) / value < 0.01, old.count > 1,
+           abs(old[1] - phase) < 0.03 || abs(abs(old[1] - phase) - period) < 0.03 { return }
+        tempos[id] = [value, phase]
         if tempos.count > 2000 { tempos.removeValue(forKey: tempos.keys.first!) }
-        UserDefaults.standard.set(tempos, forKey: "trackTempos")
+        UserDefaults.standard.set(tempos, forKey: "trackTempos2")
     }
 
-    /// The playback rate that brings `incoming` to `outgoing`'s tempo, if the
-    /// two are close (allowing for half/double-time readings); nil otherwise.
+    /// The playback rate that brings `incoming` to `outgoing`'s tempo when the
+    /// two are within 6% (allowing for half/double-time readings); nil when
+    /// they are too far apart to match without it sounding wrong.
     static func matchRate(outgoing: Double, incoming: Double) -> Double? {
         for factor in [1.0, 2.0, 0.5] {
             let r = outgoing / (incoming * factor)
-            if r > 0.92 && r < 1.08 { return abs(r - 1) < 0.005 ? nil : r }
+            if r > 0.94 && r < 1.06 { return abs(r - 1) < 0.004 ? 1 : r }
         }
         return nil
     }

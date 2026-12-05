@@ -117,7 +117,7 @@ enum LRCLibLyrics {
         let syncedLyrics: String?
     }
 
-    static let userAgent = "Encore/1.1 (https://github.com/BireshwarChakravarty/YTforMac)"
+    static let userAgent = "Encore/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1") (https://github.com/BireshwarChakravarty/YTforMac)"
 
     static func lookup(_ q: LyricsQuery) async -> [LyricsCandidate] {
         var records: [Record] = []

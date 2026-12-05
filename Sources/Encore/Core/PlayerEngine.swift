@@ -402,7 +402,25 @@ final class PlayerEngine: NSObject {
 
     /// Starts the next track on the standby deck and crosses over to it: the
     /// new track rises while this one falls, over `seconds`.
-    func beginMix(over seconds: Double, startAt: Double, rate: Double? = nil) {
+    /// Gain envelopes for a mix, as [[progress, gain], ...] (nil: equal-power crossfade).
+    struct MixCurves {
+        let incoming: [[Double]]
+        let outgoing: [[Double]]
+        /// The DJ swap: the new track comes in low, the two trade places in
+        /// about a bar halfway through, and the old one leaves quietly. Two
+        /// songs are never both loud for long, which is what keeps a mix
+        /// without EQ clean.
+        static let swap = MixCurves(
+            incoming: [[0, 0], [0.45, 0.25], [0.5, 0.28], [0.62, 1], [1, 1]],
+            outgoing: [[0, 1], [0.5, 1], [0.62, 0.25], [0.85, 0.08], [1, 0]]
+        )
+        var js: (String, String) {
+            func enc(_ p: [[Double]]) -> String { "[" + p.map { "[\($0[0]),\($0[1])]" }.joined(separator: ",") + "]" }
+            return (enc(incoming), enc(outgoing))
+        }
+    }
+
+    func beginMix(over seconds: Double, startAt: Double, rate: Double? = nil, curves: MixCurves? = nil) {
         guard standbyReady, !isMixing else { return }
         let fromDeck = webView
         let toDeck = standbyView
@@ -416,9 +434,10 @@ final class PlayerEngine: NSObject {
         standbyId = ""
         standbyURL = nil
         let s = max(0.5, seconds)
-        run("window.__encore && window.__encore.mixOut(\(s))", on: fromDeck)
-        let r = rate.map { min(1.08, max(0.92, $0)) } ?? 1
-        run("window.__encore && window.__encore.mixIn(\(s), \(max(0, startAt)), \(r))", on: toDeck)
+        let (inJS, outJS) = curves?.js ?? ("null", "null")
+        run("window.__encore && window.__encore.mixOut(\(s), \(outJS))", on: fromDeck)
+        let r = rate.map { min(1.06, max(0.94, $0)) } ?? 1
+        run("window.__encore && window.__encore.mixIn(\(s), \(max(0, startAt)), \(r), \(inJS))", on: toDeck)
         // The new deck becomes the player (and moves on screen). Switch the
         // track now, so nothing per-video (SponsorBlock, resume) acts on the
         // new deck with the old track's data.
@@ -437,7 +456,7 @@ final class PlayerEngine: NSObject {
             guard !Task.isCancelled, let self else { return }
             self.retireOutgoing()
             // Tempo-matched: ease the new track back to its own speed.
-            if r != 1 { self.run("window.__encore && window.__encore.easeRate(1, 10)") }
+            if r != 1 { self.run("window.__encore && window.__encore.easeRate(1, 16)") }
         }
     }
 

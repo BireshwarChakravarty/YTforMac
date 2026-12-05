@@ -526,8 +526,12 @@ enum Scripts {
       const stepRamp = () => {
         if (ramp) {
           const p = ramp.ms > 0 ? Math.min(1, (performance.now() - ramp.t0) / ramp.ms) : 1;
-          const shape = ramp.to >= ramp.from ? Math.sin(p * Math.PI / 2) : 1 - Math.cos(p * Math.PI / 2);
-          gain = ramp.from + (ramp.to - ramp.from) * shape;
+          if (ramp.points) {
+            gain = envAt(ramp.points, p);
+          } else {
+            const shape = ramp.to >= ramp.from ? Math.sin(p * Math.PI / 2) : 1 - Math.cos(p * Math.PI / 2);
+            gain = ramp.from + (ramp.to - ramp.from) * shape;
+          }
           if (p >= 1) { gain = ramp.to; ramp = null; }
           enforce();
         }
@@ -535,6 +539,25 @@ enum Scripts {
           clearInterval(rampTimer); rampTimer = null;
           if (outgoing && gain === 0) { const v = video(); try { v && v.pause(); } catch (e) {} }
         }
+      };
+      // A gain envelope: [[progress 0-1, gain 0-1], ...], eased between points.
+      const envAt = (pts, p) => {
+        for (let i = 1; i < pts.length; i++) {
+          if (p <= pts[i][0]) {
+            const p0 = pts[i - 1][0], g0 = pts[i - 1][1], p1 = pts[i][0], g1 = pts[i][1];
+            const k = p1 > p0 ? Math.max(0, Math.min(1, (p - p0) / (p1 - p0))) : 1;
+            return g0 + (g1 - g0) * k * k * (3 - 2 * k);
+          }
+        }
+        return pts[pts.length - 1][1];
+      };
+      const envelope = (pts, seconds) => {
+        if (!Array.isArray(pts) || pts.length < 2) return false;
+        const ms = Math.max(0, (+seconds || 0) * 1000);
+        ramp = { points: pts, to: Math.max(0, Math.min(1, +pts[pts.length - 1][1] || 0)), t0: performance.now(), ms };
+        if (!rampTimer) rampTimer = setInterval(stepRamp, 30);
+        stepRamp();
+        return true;
       };
       const fadeTo = (to, seconds) => {
         to = Math.max(0, Math.min(1, +to || 0));
@@ -598,7 +621,7 @@ enum Scripts {
         },
         // DJ mix. The incoming deck starts silent at the music and rises while
         // the outgoing deck falls, both on equal-power curves.
-        mixIn(seconds, startAt, rate) {
+        mixIn(seconds, startAt, rate, points) {
           holdAutoplay = false; outgoing = false;
           // Tempo match: stretch (pitch kept) to the outgoing track's tempo.
           const r = +rate || 1;
@@ -612,7 +635,11 @@ enum Scripts {
           // still lands with the outgoing deck's fall.
           const t0 = Date.now(), total = Math.max(0.5, +seconds || 0);
           let started = false;
-          const rise = () => { if (started) return; started = true; fadeTo(1, Math.max(0.5, total - (Date.now() - t0) / 1000)); };
+          const rise = () => {
+            if (started) return; started = true;
+            const left = Math.max(0.5, total - (Date.now() - t0) / 1000);
+            if (!envelope(points, left)) fadeTo(1, left);
+          };
           if (v && !v.paused && v.readyState >= 3) rise();
           else {
             const onPlaying = () => { (video() || v) && (video() || v).removeEventListener('playing', onPlaying); rise(); };
@@ -622,7 +649,7 @@ enum Scripts {
           if (call('playVideo') === undefined && v) v.play();
           pushState(true);
         },
-        mixOut(seconds) { outgoing = true; fadeTo(0, seconds); },
+        mixOut(seconds, points) { outgoing = true; if (!envelope(points, seconds)) fadeTo(0, seconds); },
         // Glides the playback rate to `to` over `seconds` (after a tempo-matched mix).
         easeRate(to, seconds) {
           const v = video(); if (!v) return;

@@ -102,6 +102,11 @@ enum DebugSnapshots {
             // Audio-capture check: YouTube can't play on CI machines, so play a
             // synthesized tone through WebKit and see whether the tap hears it.
             if args.contains("--test-tone") {
+                // Web Audio over MediaSource (decides whether DJ mixes can use EQ and filters).
+                model.player.webView.loadHTMLString("<html><body></body></html>", baseURL: URL(string: "https://www.youtube.com/"))
+                try? await Task.sleep(for: .seconds(2))
+                print("MSEPROBE \(await DebugMSEProbe.run(in: model.player.webView))")
+                fflush(stdout)
                 model.visualizer.forceDemo = false
                 model.player.webView.loadHTMLString(testToneHTML, baseURL: URL(string: "https://www.youtube.com/"))
                 try? await Task.sleep(for: .seconds(3))
