@@ -18,7 +18,7 @@ final class VisualizerEngine {
     private(set) var peaks = [Float](repeating: 0, count: VisualizerEngine.bandCount)
     /// Oscilloscope trace, 256 points in -1...1 (real audio when live, synthesised otherwise).
     private(set) var wave = [Float](repeating: 0, count: VisualizerEngine.waveCount)
-    static let waveCount = 256
+    nonisolated static let waveCount = 256
     private var targetWave = [Float](repeating: 0, count: VisualizerEngine.waveCount)
     /// Overall loudness, 0…1, smoothed.
     private(set) var level: Float = 0

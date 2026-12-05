@@ -191,3 +191,23 @@ final class WebViewContainer: NSView {
         }
     }
 }
+
+extension WKWebView {
+    /// Runs an async JavaScript function body and returns its result.
+    ///
+    /// `callAsyncJavaScript(_:arguments:in:in:)` also matches the overload
+    /// whose completion handler defaults to nil; Swift picks that one, which
+    /// returns nothing, so the result was silently lost. This always waits for
+    /// the value.
+    @MainActor
+    func runAsyncJavaScript(_ body: String, arguments: [String: Any] = [:]) async throws -> Any? {
+        try await withCheckedThrowingContinuation { continuation in
+            callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
+                switch result {
+                case .success(let value): continuation.resume(returning: value)
+                case .failure(let error): continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+}

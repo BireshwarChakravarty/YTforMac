@@ -672,11 +672,6 @@ fragment float4 calmFragment(QuadOut in [[stage_in]],
 
 static float sdBox(float2 p, float2 b, float r) { float2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
 
-static float drvCurve(float z, float c) { return c * z * z; }
-static float2 drvProject(float3 w, float c, float camX) {
-    float x = w.x + drvCurve(w.z, c) - camX;
-    return float2(x, w.y - 1.25) * 0.9 / w.z + float2(0.0, 0.03);
-}
 static float3 drvBokeh(float2 uv, float2 c, float r, float3 lc) {
     float d = length(uv - c);
     if (d > r * 5.0) return float3(0.0);
@@ -1018,7 +1013,6 @@ static float4 lofiScene(float2 fc, constant Uniforms &u, texture2d<float> specTe
     float infoX = clX - 0.405;
     float3 cool = float3(0.32, 0.55, 1.0);                      // screen glow
     float3 warm = float3(1.0, 0.62, 0.34) * min(pass, 2.0);      // passing lamps
-    float3 amber = float3(1.0, 0.55, 0.2);
     float3 dark = float3(0.024, 0.026, 0.045);
     float sweep = 0.5 + 0.5 * sin(t * 2.0);                      // light band travelling across the cabin
 

@@ -558,7 +558,7 @@ final class LyricsService {
         try { return parse(text); } catch (e) { return null; }
         """
         do {
-            let result = try await webView.callAsyncJavaScript(js, arguments: ["vid": videoId, "auto": automatic], in: nil, in: .page)
+            let result = try await webView.runAsyncJavaScript(js, arguments: ["vid": videoId, "auto": automatic])
             guard let raw = result as? [[Any]] else { return nil }
             let rows: [CaptionRow] = raw.compactMap { row in
                 guard row.count >= 3 else { return nil }
