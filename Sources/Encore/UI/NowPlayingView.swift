@@ -88,21 +88,27 @@ struct NowPlayingView: View {
                 } else {
                     Spacer()
                 }
-
-                HStack(spacing: 4) {
-                    IconButton(symbol: "arrow.up.left.and.arrow.down.right", size: 14, help: "Full-screen visualiser (\u{21E7}\u{2318}F)") { model.toggleImmersive() }
-                    IconButton(symbol: "pip.enter", size: 14, help: "Mini player") { MiniPlayerController.shared.toggle() }
-                    IconButton(symbol: "link", size: 14, help: "Copy link") { model.copyCurrentLink() }
-                    VolumeControl(width: 110).padding(.leading, 6)
-                }
-                .fixedSize()
             }
 
             VStack(spacing: 14) {
                 ScrubberView()
-                TransportControls(size: .large, showSkips: true)
+                    .frame(maxWidth: 820)
+                // Transport in the middle, the secondary actions and volume to the
+                // right, so the title above can use the full width.
+                HStack(spacing: 12) {
+                    Color.clear.frame(maxWidth: .infinity, maxHeight: 1)
+                    TransportControls(size: .large, showSkips: true)
+                        .fixedSize()
+                    HStack(spacing: 4) {
+                        Spacer(minLength: 0)
+                        IconButton(symbol: "arrow.up.left.and.arrow.down.right", size: 14, help: "Full-screen visualiser (\u{21E7}\u{2318}F)") { model.toggleImmersive() }
+                        IconButton(symbol: "pip.enter", size: 14, help: "Mini player") { MiniPlayerController.shared.toggle() }
+                        IconButton(symbol: "link", size: 14, help: "Copy link") { model.copyCurrentLink() }
+                        VolumeControl(width: 100).padding(.leading, 6)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
             }
-            .frame(maxWidth: 820)
         }
         .padding(.horizontal, 40)
         .padding(.bottom, 26)

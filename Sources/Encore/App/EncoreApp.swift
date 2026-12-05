@@ -76,6 +76,16 @@ struct EncoreCommands: Commands {
                     Button(r == 1 ? "Normal" : "\(r.formatted())×") { model.player.setRate(r) }
                 }
             }
+            Menu("Between Tracks") {
+                ForEach(TransitionMode.allCases) { mode in
+                    Button {
+                        model.settings.transition = mode
+                        model.refreshAudioCapture()
+                    } label: {
+                        if model.settings.transition == mode { Label(mode.title, systemImage: "checkmark") } else { Text(mode.title) }
+                    }
+                }
+            }
             Divider()
             Button("Next Chapter") { model.extras.nextChapter() }
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .shift])

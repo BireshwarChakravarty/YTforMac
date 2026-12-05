@@ -158,6 +158,11 @@ final class LyricsService {
                 state = .synced(lines, source)
                 aligned = true
                 syncLabel = "synced"
+            } else if !baseLines.isEmpty {
+                // Found before but never aligned: try again, by captions and by ear.
+                syncLabel = cached.1 ? "timing estimated" : ""
+                scheduleAlignment(videoId: videoId, reestimate: cached.1)
+                startListening()
             }
             return
         }
@@ -314,6 +319,7 @@ final class LyricsService {
                 self.details.append("Audio capture: \(audio)")
                 self.details.append("Listening: on-device speech recognition (\(engine))")
                 // Seeks and pauses break the timeline; start over when they happen.
+                self.watchdog?.invalidate()
                 self.watchdog = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self, let player = self.player else { return }

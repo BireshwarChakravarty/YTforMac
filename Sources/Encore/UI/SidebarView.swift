@@ -110,8 +110,8 @@ private struct AccountFooter: View {
                         .foregroundStyle(Theme.Palette.textTertiary)
                         .lineLimit(1)
                 } else {
-                    Text("Sign in to YouTube").font(Theme.Fonts.title(13)).lineLimit(1)
-                    Text("Your feed & subscriptions")
+                    Text("Sign in to YouTube").font(Theme.Fonts.title(13)).lineLimit(1).minimumScaleFactor(0.85)
+                    Text("Feed & subscriptions")
                         .font(.system(size: 11, weight: .medium, design: .rounded))
                         .foregroundStyle(Theme.Palette.textTertiary)
                         .lineLimit(1)
