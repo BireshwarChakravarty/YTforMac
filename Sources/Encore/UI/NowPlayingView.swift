@@ -96,9 +96,15 @@ struct NowPlayingView: View {
                 // Transport centred under the scrubber, the secondary actions and
                 // volume at the right; side by side when the window is narrow.
                 ViewThatFits(in: .horizontal) {
-                    TransportControls(size: .large, showSkips: true)
-                        .frame(minWidth: 880, maxWidth: .infinity)
-                        .overlay(alignment: .trailing) { actions }
+                    // An invisible copy of the actions on the left balances the
+                    // real ones, so the transport is exactly centred.
+                    HStack(spacing: 0) {
+                        actions.hidden().accessibilityHidden(true)
+                        Spacer(minLength: 16)
+                        TransportControls(size: .large, showSkips: true).fixedSize()
+                        Spacer(minLength: 16)
+                        actions
+                    }
                     HStack(spacing: 16) {
                         TransportControls(size: .large, showSkips: true)
                         Spacer(minLength: 0)
