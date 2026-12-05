@@ -93,20 +93,17 @@ struct NowPlayingView: View {
             VStack(spacing: 14) {
                 ScrubberView()
                     .frame(maxWidth: 820)
-                // Transport in the middle, the secondary actions and volume to the
-                // right, so the title above can use the full width.
-                HStack(spacing: 12) {
-                    Color.clear.frame(maxWidth: .infinity, maxHeight: 1)
+                // Transport centred under the scrubber, the secondary actions and
+                // volume at the right; side by side when the window is narrow.
+                ViewThatFits(in: .horizontal) {
                     TransportControls(size: .large, showSkips: true)
-                        .fixedSize()
-                    HStack(spacing: 4) {
+                        .frame(minWidth: 880, maxWidth: .infinity)
+                        .overlay(alignment: .trailing) { actions }
+                    HStack(spacing: 16) {
+                        TransportControls(size: .large, showSkips: true)
                         Spacer(minLength: 0)
-                        IconButton(symbol: "arrow.up.left.and.arrow.down.right", size: 14, help: "Full-screen visualiser (\u{21E7}\u{2318}F)") { model.toggleImmersive() }
-                        IconButton(symbol: "pip.enter", size: 14, help: "Mini player") { MiniPlayerController.shared.toggle() }
-                        IconButton(symbol: "link", size: 14, help: "Copy link") { model.copyCurrentLink() }
-                        VolumeControl(width: 100).padding(.leading, 6)
+                        actions
                     }
-                    .frame(maxWidth: .infinity)
                 }
             }
         }
@@ -117,6 +114,19 @@ struct NowPlayingView: View {
             LinearGradient(colors: [.clear, Theme.Palette.background.opacity(0.85)], startPoint: .top, endPoint: .bottom)
                 .allowsHitTesting(false)
         )
+    }
+}
+
+extension NowPlayingView {
+    /// Full screen, mini player, copy link and volume.
+    fileprivate var actions: some View {
+        HStack(spacing: 4) {
+            IconButton(symbol: "arrow.up.left.and.arrow.down.right", size: 14, help: "Full-screen visualiser (\u{21E7}\u{2318}F)") { model.toggleImmersive() }
+            IconButton(symbol: "pip.enter", size: 14, help: "Mini player") { MiniPlayerController.shared.toggle() }
+            IconButton(symbol: "link", size: 14, help: "Copy link") { model.copyCurrentLink() }
+            VolumeControl(width: 100).padding(.leading, 6)
+        }
+        .fixedSize()
     }
 }
 
