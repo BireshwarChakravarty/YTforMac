@@ -95,7 +95,9 @@ struct ContentArea: View {
         let showVideo = onNowPlaying && model.settings.mode == .video && player.hasMedia
         let showNowPlaying = onNowPlaying && !showVideo
         let showBrowser = !onNowPlaying
-        let showBar = player.hasMedia && !showNowPlaying
+        // On the video page YouTube's own controls are on the video (and fade
+        // while you watch), so Encore's bar would only repeat them.
+        let showBar = player.hasMedia && !showNowPlaying && !showVideo
 
         VStack(spacing: 0) {
             ZStack {

@@ -37,6 +37,8 @@ final class AudioTap: @unchecked Sendable {
     private var monoScratch = [Float](repeating: 0, count: 4096)
 
     static let bandCount = 56
+    /// Tempo and beat grid of what's playing (for DJ mixes).
+    let beats = BeatTracker()
 
     private let queue = DispatchQueue(label: "app.encore.audiotap", qos: .userInitiated)
     private let ioQueue = DispatchQueue(label: "app.encore.audiotap.io", qos: .userInteractive)
@@ -221,8 +223,12 @@ final class AudioTap: @unchecked Sendable {
         samplesSinceRead += frames
         let rate = sampleRate
         os_unfair_lock_unlock(&lock)
-        if let sink, frames > 0 {
-            monoScratch.withUnsafeBufferPointer { sink(UnsafeBufferPointer(rebasing: $0[0..<frames]), rate) }
+        if frames > 0 {
+            monoScratch.withUnsafeBufferPointer { buffer in
+                let slice = UnsafeBufferPointer(rebasing: buffer[0..<frames])
+                beats.feed(slice, sampleRate: rate)
+                sink?(slice, rate)
+            }
         }
     }
 

@@ -157,6 +157,24 @@ struct ScrubberView: View {
                     let height: CGFloat = compact ? 4 : (hovering || dragValue != nil ? 7 : 5)
                     ZStack(alignment: .leading) {
                         Capsule().fill(.white.opacity(0.13))
+                        // Where the next track starts coming in.
+                        if let mix = model.extras.mixStart, !player.isAd, !player.isLive, mix < duration {
+                            let x = geo.size.width * min(1, max(0, mix / duration))
+                            MixZone()
+                                .frame(width: max(3, geo.size.width - x), height: height)
+                                .offset(x: x)
+                                .overlay(alignment: .topLeading) {
+                                    if !compact {
+                                        Text("MIX")
+                                            .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                                            .tracking(0.6)
+                                            .foregroundStyle(Theme.Palette.textSecondary)
+                                            .fixedSize()
+                                            .offset(x: x, y: -17)
+                                    }
+                                }
+                                .help(model.extras.mixLabel)
+                        }
                         Capsule()
                             .fill(LinearGradient(colors: player.isAd ? [.yellow, .orange] : player.palette.gradient,
                                                  startPoint: .leading, endPoint: .trailing))
@@ -196,6 +214,22 @@ struct ScrubberView: View {
             .font(Theme.Fonts.mono(compact ? 10.5 : 12))
             .foregroundStyle(Theme.Palette.textTertiary)
         }
+    }
+}
+
+/// The stretch of the scrubber where the mix into the next track happens.
+private struct MixZone: View {
+    var body: some View {
+        Canvas { ctx, size in
+            var x: CGFloat = 0
+            while x < size.width {
+                ctx.fill(Path(CGRect(x: x, y: 0, width: min(3, size.width - x), height: size.height)),
+                         with: .color(.white.opacity(0.45)))
+                x += 6
+            }
+        }
+        .clipShape(Capsule())
+        .allowsHitTesting(false)
     }
 }
 

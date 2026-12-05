@@ -11,19 +11,18 @@ struct MenuBarView: View {
         VStack(spacing: 12) {
             if player.hasMedia {
                 HStack(spacing: 12) {
-                    ArtworkView(image: player.artwork, cornerRadius: 12, square: true)
-                        .frame(width: 64, height: 64)
-                        .shadow(color: .black.opacity(0.4), radius: 10, y: 5)
+                    ArtworkView(image: player.artwork, cornerRadius: 9)
+                        .frame(width: 96)
+                        .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(player.title).font(Theme.Fonts.title(14.5)).lineLimit(2)
-                        Text(player.isAd ? "Advertisement" : player.author)
-                            .font(Theme.Fonts.body(12.5))
-                            .foregroundStyle(Theme.Palette.textSecondary)
-                            .lineLimit(1)
-                        Text("\(model.settings.mode.title) mode".uppercased())
-                            .font(.system(size: 9.5, weight: .heavy, design: .rounded))
-                            .tracking(0.8)
-                            .foregroundStyle(Theme.Palette.textTertiary)
+                        Text(player.title.isEmpty ? "Loading…" : player.title)
+                            .font(Theme.Fonts.title(14.5)).lineLimit(2)
+                        if !player.author.isEmpty || player.isAd {
+                            Text(player.isAd ? "Advertisement" : player.author)
+                                .font(Theme.Fonts.body(12.5))
+                                .foregroundStyle(Theme.Palette.textSecondary)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 0)
                 }
@@ -36,6 +35,8 @@ struct MenuBarView: View {
 
                 ScrubberView(compact: true)
                 TransportControls(size: .medium, showSkips: true)
+
+                UpNextChip(compact: true)
 
                 HStack {
                     ModePicker(compact: true)
@@ -57,18 +58,19 @@ struct MenuBarView: View {
             }
 
             Divider().opacity(0.5)
-            HStack {
+            HStack(spacing: 6) {
                 footerButton("Open Encore") {
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 Spacer()
-                footerButton("Settings…") {
+                IconButton(symbol: "gearshape.fill", size: 12, help: "Settings…") {
                     openSettings()
                     NSApp.activate(ignoringOtherApps: true)
                 }
-                Spacer()
-                footerButton("Quit") { NSApp.terminate(nil) }
+                .background(Circle().fill(.white.opacity(0.06)))
+                IconButton(symbol: "power", size: 12, help: "Quit Encore") { NSApp.terminate(nil) }
+                    .background(Circle().fill(.white.opacity(0.06)))
             }
         }
         .padding(14)

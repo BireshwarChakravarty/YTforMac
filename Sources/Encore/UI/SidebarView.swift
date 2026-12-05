@@ -9,10 +9,6 @@ struct SidebarView: View {
             set: { if let d = $0 { model.select(d) } }
         )
         List(selection: selection) {
-            NowPlayingRow()
-                .tag(Destination.nowPlaying)
-                .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 8, trailing: 4))
-
             Section("YouTube") {
                 ForEach(Destination.browse) { d in SidebarRow(destination: d).tag(d) }
             }
@@ -22,56 +18,76 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .top, spacing: 0) {
-            HStack(spacing: 9) {
-                EncoreMark().frame(width: 26, height: 26)
-                Text("Encore").font(Theme.Fonts.display(19))
-                Spacer()
+            VStack(spacing: 12) {
+                HStack(spacing: 9) {
+                    EncoreMark().frame(width: 26, height: 26)
+                    Text("Encore").font(Theme.Fonts.display(19))
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                // Outside the list, so the system's selection highlight never
+                // doubles up with the card's own selected look.
+                Button { model.select(.nowPlaying) } label: { NowPlayingRow() }
+                    .buttonStyle(.plain)
+                    .help("Now Playing")
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 10)
             .padding(.top, 4)
-            .padding(.bottom, 10)
+            .padding(.bottom, 6)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { AccountFooter() }
     }
 }
 
-/// The highlighted "Now Playing" entry with live artwork and a dancing glyph.
+/// The "Now Playing" entry: artwork, title and channel on neutral glass, with
+/// a gradient ring while it's the page on show.
 private struct NowPlayingRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let player = model.player
+        let selected = model.destination == .nowPlaying
         HStack(spacing: 10) {
-            if player.hasMedia, player.artwork != nil {
-                ArtworkView(image: player.artwork, cornerRadius: 6, square: true)
-                    .frame(width: 30, height: 30)
+            if player.hasMedia {
+                ArtworkView(image: player.artwork, cornerRadius: 8, square: true)
+                    .frame(width: 44, height: 44)
             } else {
                 Image(systemName: Destination.nowPlaying.symbol)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Theme.signature)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 44, height: 44)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.white.opacity(0.06)))
             }
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Now Playing").font(Theme.Fonts.title(13))
-                if player.hasMedia {
-                    Text(player.title)
-                        .font(Theme.Fonts.body(11))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("NOW PLAYING")
+                    .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                    .tracking(0.8)
+                    .foregroundStyle(Theme.Palette.textTertiary)
+                Text(player.hasMedia ? (player.title.isEmpty ? "Loading…" : player.title) : "Nothing yet")
+                    .font(Theme.Fonts.title(13))
+                    .lineLimit(1)
+                if player.hasMedia, !player.author.isEmpty {
+                    Text(player.author)
+                        .font(Theme.Fonts.body(11.5))
                         .foregroundStyle(Theme.Palette.textSecondary)
                         .lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
-            if player.isPlaying { EqualizerGlyph(color: player.palette.primary) }
+            if player.isPlaying { EqualizerGlyph(color: Theme.Palette.magenta) }
         }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 9)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(LinearGradient(colors: [player.palette.primary.opacity(0.22), player.palette.tertiary.opacity(0.18)],
-                                     startPoint: .leading, endPoint: .trailing))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.07)))
-                .opacity(player.hasMedia ? 1 : 0.5)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(.white.opacity(selected ? 0.09 : 0.06))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(selected ? AnyShapeStyle(Theme.signature) : AnyShapeStyle(Color.white.opacity(0.07)),
+                                      lineWidth: selected ? 1.5 : 1)
+                )
         )
+        .contentShape(Rectangle())
     }
 }
 
@@ -94,8 +110,8 @@ private struct AccountFooter: View {
                         .foregroundStyle(Theme.Palette.textTertiary)
                         .lineLimit(1)
                 } else {
-                    Text("Sign in to YouTube").font(Theme.Fonts.title(13))
-                    Text("For your feed and subscriptions")
+                    Text("Sign in to YouTube").font(Theme.Fonts.title(13)).lineLimit(1)
+                    Text("Your feed & subscriptions")
                         .font(.system(size: 11, weight: .medium, design: .rounded))
                         .foregroundStyle(Theme.Palette.textTertiary)
                         .lineLimit(1)

@@ -9,8 +9,8 @@ struct PlayerBar: View {
         HStack(spacing: 16) {
             Button { model.select(.nowPlaying) } label: {
                 HStack(spacing: 11) {
-                    ArtworkView(image: player.artwork, cornerRadius: 8)
-                        .frame(width: 76, height: 43)
+                    ArtworkView(image: player.artwork, cornerRadius: 7)
+                        .frame(width: 78, height: 44)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(player.title.isEmpty ? "Loading…" : player.title)
                             .font(Theme.Fonts.title(13.5))
@@ -21,7 +21,7 @@ struct PlayerBar: View {
                                     .padding(.horizontal, 4).padding(.vertical, 1)
                                     .background(Capsule().fill(.yellow)).foregroundStyle(.black)
                             }
-                            Text(player.author)
+                            Text(subtitle)
                                 .font(Theme.Fonts.body(12))
                                 .foregroundStyle(Theme.Palette.textTertiary)
                                 .lineLimit(1)
@@ -55,5 +55,13 @@ struct PlayerBar: View {
         .frame(height: 64)
         .background(.ultraThinMaterial)
         .overlay(alignment: .top) { Rectangle().fill(Theme.Palette.stroke).frame(height: 1) }
+    }
+
+    /// "Channel · Up next: Title".
+    private var subtitle: String {
+        var parts: [String] = []
+        if !model.player.author.isEmpty { parts.append(model.player.author) }
+        if let next = model.extras.upNext, !next.title.isEmpty { parts.append("Up next: \(next.title)") }
+        return parts.joined(separator: " · ")
     }
 }

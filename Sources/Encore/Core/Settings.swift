@@ -125,6 +125,19 @@ enum VisualizerColorSource: String, CaseIterable, Identifiable, Codable {
     var title: String { self == .artwork ? "From Artwork" : "Encore Gradient" }
 }
 
+/// What happens between one track and the next.
+enum TransitionMode: String, CaseIterable, Identifiable, Codable {
+    case off, crossfade, djMix
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .crossfade: return "Crossfade"
+        case .djMix: return "DJ Mix"
+        }
+    }
+}
+
 /// All user preferences, persisted in `UserDefaults`.
 @Observable
 final class AppSettings {
@@ -151,8 +164,15 @@ final class AppSettings {
     var sponsorCategories: [String] { didSet { save(sponsorCategories, "sponsorCategories") } }
     var resumeLongVideos: Bool { didSet { save(resumeLongVideos, "resumeLongVideos") } }
     var notifyTrackChanges: Bool { didSet { save(notifyTrackChanges, "notifyTrackChanges") } }
-    /// Seconds of fade between one video and the next (0 = off).
-    var crossfade: Double { didSet { save(crossfade, "crossfade") } }
+    /// Off, a fixed-length crossfade, or a beat-aware DJ mix.
+    var transition: TransitionMode { didSet { save(transition.rawValue, "transition") } }
+    /// Crossfade mode: seconds of overlap.
+    var crossfadeSeconds: Double { didSet { save(crossfadeSeconds, "crossfadeSeconds") } }
+    /// DJ Mix: length in bars of four beats (0 = automatic, 8 to 16).
+    var mixBars: Int { didSet { save(mixBars, "mixBars") } }
+    /// DJ Mix: time-stretch the incoming track to the outgoing one's tempo
+    /// when both are known.
+    var matchTempo: Bool { didSet { save(matchTempo, "matchTempo") } }
 
     // Session restore (not shown in Settings).
     var lastURL: String? { didSet { save(lastURL, "lastURL") } }
@@ -191,7 +211,12 @@ final class AppSettings {
         sponsorCategories = defaults.stringArray(forKey: "sponsorCategories") ?? ["sponsor", "selfpromo", "interaction", "music_offtopic"]
         resumeLongVideos = bool("resumeLongVideos", true)
         notifyTrackChanges = bool("notifyTrackChanges", false)
-        crossfade = double("crossfade", 6)
+        // Earlier builds stored a crossfade length only (0 meant off).
+        let legacy = defaults.object(forKey: "crossfade") == nil ? nil : defaults.double(forKey: "crossfade")
+        transition = string("transition", legacy == 0 ? TransitionMode.off : TransitionMode.djMix)
+        crossfadeSeconds = double("crossfadeSeconds", legacy.map { $0 > 0 ? $0 : 6 } ?? 6)
+        mixBars = defaults.object(forKey: "mixBars") == nil ? 0 : defaults.integer(forKey: "mixBars")
+        matchTempo = bool("matchTempo", true)
         lastURL = defaults.string(forKey: "lastURL")
         lastPosition = double("lastPosition", 0)
         lastVolume = double("lastVolume", 100)

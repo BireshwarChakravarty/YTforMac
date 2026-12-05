@@ -63,7 +63,8 @@ struct MiniSpectrumView: View {
     @State private var state = CanvasVizState()
 
     var body: some View {
-        let palette = model.settings.visualizerColors == .artwork ? model.player.palette : .brand
+        // Small spectra sit next to Encore's controls, so they use its colours.
+        let palette = ArtworkPalette.brand
         TimelineView(.animation(minimumInterval: 1.0 / 60)) { timeline in
             Canvas { ctx, size in
                 _ = timeline.date

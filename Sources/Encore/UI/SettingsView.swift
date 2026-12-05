@@ -72,15 +72,32 @@ private struct PlaybackSettings: View {
                 Text("15 seconds").tag(15.0)
                 Text("30 seconds").tag(30.0)
             }
-            Picker("Mix into the next track", selection: $settings.crossfade) {
-                Text("Off").tag(0.0)
-                Text("3 seconds").tag(3.0)
-                Text("6 seconds").tag(6.0)
-                Text("8 seconds").tag(8.0)
-                Text("12 seconds").tag(12.0)
+            Section {
+                Picker("Between tracks", selection: $settings.transition) {
+                    ForEach(TransitionMode.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: settings.transition) { _, _ in model.refreshAudioCapture() }
+                switch settings.transition {
+                case .off:
+                    EmptyView()
+                case .crossfade:
+                    Picker("Crossfade length", selection: $settings.crossfadeSeconds) {
+                        ForEach([3.0, 6.0, 8.0, 10.0, 12.0], id: \.self) { Text("\(Int($0)) seconds").tag($0) }
+                    }
+                case .djMix:
+                    Picker("Mix length", selection: $settings.mixBars) {
+                        Text("Auto (8–16 bars)").tag(0)
+                        Text("8 bars").tag(8)
+                        Text("16 bars").tag(16)
+                        Text("32 bars").tag(32)
+                    }
+                    Toggle("Match tempos when Encore knows both tracks", isOn: $settings.matchTempo)
+                }
+            } footer: {
+                Text(transitionFooter(settings.transition))
+                    .font(.callout).foregroundStyle(.secondary)
             }
-            Text("Like a DJ: the next track loads silently in the background and comes in while this one goes out. With SponsorBlock on, the mix lands where the music ends and the next track starts where its music starts.")
-                .font(.callout).foregroundStyle(.secondary)
             Toggle("Resume long videos where you left off", isOn: $settings.resumeLongVideos)
             Toggle("Show a notification when the track changes in the background", isOn: $settings.notifyTrackChanges)
             Section {
@@ -102,6 +119,17 @@ private struct PlaybackSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+private func transitionFooter(_ mode: TransitionMode) -> String {
+    switch mode {
+    case .off:
+        return "Each track plays to its end and the next one starts."
+    case .crossfade:
+        return "The next track loads silently in the background and comes in while this one goes out, over a fixed time."
+    case .djMix:
+        return "Like a DJ: the next track loads silently, then comes in on the beat while this one goes out, over whole bars. The mix lands where the music winds down, and with SponsorBlock on the next track starts where its music starts. Tempos are matched (without changing pitch) once Encore has heard both tracks before; it listens through the same audio permission as the visualisers."
     }
 }
 

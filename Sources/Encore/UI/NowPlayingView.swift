@@ -36,6 +36,7 @@ struct NowPlayingView: View {
                         Spacer()
                         SleepChip()
                         ChaptersChip()
+                        LiveChip()
                         UpNextChip()
                     }
                     .padding(18)
@@ -56,77 +57,85 @@ struct NowPlayingView: View {
 
     private var bottomPanel: some View {
         let player = model.player
+        let style = model.settings.visualizerStyle
+        // Night Drive and Sing-Along have their own title treatment on screen.
+        let showsTitle = style != .drive && style != .singAlong
         return VStack(spacing: 18) {
             HStack(alignment: .bottom, spacing: 20) {
-                VStack(alignment: .leading, spacing: 8) {
-                  if model.settings.visualizerStyle != .drive && model.settings.visualizerStyle != .singAlong {
-                    StatusPill().fixedSize()
-                    Text(player.title.isEmpty ? "Loading…" : player.title)
-                        .font(Theme.Fonts.display(28))
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
-                        .shadow(color: .black.opacity(0.4), radius: 10)
-                    if !player.author.isEmpty || player.isAd {
-                        Text(player.isAd ? "Advertisement" : player.author)
-                            .font(Theme.Fonts.title(15))
-                            .foregroundStyle(Theme.Palette.textSecondary)
-                            .lineLimit(1)
+                if showsTitle {
+                    ArtworkView(image: player.artwork, cornerRadius: 12)
+                        .frame(width: 176)
+                        .shadow(color: .black.opacity(0.55), radius: 17, y: 14)
+                        .transition(.opacity)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(player.title.isEmpty ? "Loading…" : player.title)
+                            .font(Theme.Fonts.display(27))
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.8)
+                            .shadow(color: .black.opacity(0.4), radius: 10)
+                        HStack(spacing: 10) {
+                            if !player.author.isEmpty || player.isAd {
+                                Text(player.isAd ? "Advertisement" : player.author)
+                                    .font(Theme.Fonts.title(15))
+                                    .foregroundStyle(Theme.Palette.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            StreamTag()
+                        }
                     }
-                  }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(1)
+                } else {
+                    Spacer()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(1)
 
                 HStack(spacing: 4) {
                     IconButton(symbol: "arrow.up.left.and.arrow.down.right", size: 14, help: "Full-screen visualiser (\u{21E7}\u{2318}F)") { model.toggleImmersive() }
                     IconButton(symbol: "pip.enter", size: 14, help: "Mini player") { MiniPlayerController.shared.toggle() }
                     IconButton(symbol: "link", size: 14, help: "Copy link") { model.copyCurrentLink() }
-                    VolumeControl(width: 100).padding(.leading, 6)
+                    VolumeControl(width: 110).padding(.leading, 6)
                 }
                 .fixedSize()
             }
 
-            VStack(spacing: 12) {
+            VStack(spacing: 14) {
                 ScrubberView()
                 TransportControls(size: .large, showSkips: true)
             }
-            .frame(maxWidth: 560)
+            .frame(maxWidth: 820)
         }
-        .padding(.horizontal, 36)
+        .padding(.horizontal, 40)
         .padding(.bottom, 26)
-        .padding(.top, model.settings.visualizerStyle.isLyrics ? 16 : 70)
+        .padding(.top, style.isLyrics ? 16 : 70)
         .background(
-            LinearGradient(colors: [.clear, Theme.Palette.background.opacity(0.8)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [.clear, Theme.Palette.background.opacity(0.85)], startPoint: .top, endPoint: .bottom)
                 .allowsHitTesting(false)
         )
     }
 }
 
-/// "Audio only · 1080p stream", "Ad", "Live".
-struct StatusPill: View {
+/// A small outlined tag after the channel name: the stream quality, or AD / LIVE.
+struct StreamTag: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let player = model.player
-        let text: String = {
-            if player.isAd { return "Ad playing · skips when allowed" }
-            if player.isLive { return "Live" }
-            if model.settings.mode == .audio {
-                if model.settings.audioModeQuality == .tiny { return "Audio only · data saver" }
-                return player.currentQuality.isEmpty ? "Audio only · full quality" : "Audio only · \(player.currentQuality) stream"
-            }
-            return "Now playing"
+        let text: String? = {
+            if player.isAd { return "AD" }
+            if player.isLive { return "LIVE" }
+            if model.settings.mode == .audio, model.settings.audioModeQuality == .tiny { return "DATA SAVER" }
+            return player.currentQuality.isEmpty ? nil : "\(player.currentQuality) STREAM"
         }()
-        HStack(spacing: 6) {
-            if player.isPlaying { EqualizerGlyph(color: player.isAd ? .yellow : player.palette.primary) }
-            Text(text.uppercased())
+        if let text {
+            Text(text)
+                .font(.system(size: 10.5, weight: .heavy, design: .rounded))
+                .tracking(0.6)
+                .foregroundStyle(player.isAd ? Color.yellow : player.isLive ? Theme.Palette.coral : Theme.Palette.textSecondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.Palette.stroke))
+                .fixedSize()
         }
-        .font(.system(size: 10.5, weight: .heavy, design: .rounded))
-        .tracking(0.8)
-        .foregroundStyle(Theme.Palette.textSecondary)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Capsule().fill(.white.opacity(0.08)).overlay(Capsule().strokeBorder(Theme.Palette.stroke)))
     }
 }
 
@@ -420,23 +429,87 @@ struct SleepChip: View {
     }
 }
 
-/// Shows the playlist position / live state in the top-right corner.
-struct UpNextChip: View {
+/// "Live stream", for live videos.
+struct LiveChip: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let player = model.player
-        if !player.playlistId.isEmpty || player.isLive {
+        if model.player.isLive {
             HStack(spacing: 8) {
-                Image(systemName: player.isLive ? "dot.radiowaves.left.and.right" : "music.note.list")
-                    .foregroundStyle(player.isLive ? Theme.Palette.coral : player.palette.primary)
-                Text(player.isLive ? "Live stream" : "Playing from a playlist")
-                    .font(Theme.Fonts.title(12))
+                Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(Theme.Palette.coral)
+                Text("Live stream").font(Theme.Fonts.title(12))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .encoreGlass(cornerRadius: 12)
         }
+    }
+}
+
+/// The next track and how it will come in ("DJ Mix · 16 bars"). While a mix
+/// is under way it says so.
+struct UpNextChip: View {
+    var compact = false
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let extras = model.extras
+        if let next = extras.upNext {
+            HStack(spacing: 8) {
+                Text("UP NEXT")
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .tracking(0.7)
+                    .foregroundStyle(Theme.Palette.textTertiary)
+                Group {
+                    if let image = next.image {
+                        Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+                    } else {
+                        Theme.Palette.surfaceStrong
+                    }
+                }
+                .frame(width: compact ? 34 : 40, height: compact ? 19 : 23)
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                Text(next.title.isEmpty ? "Next video" : next.title)
+                    .font(Theme.Fonts.title(compact ? 12 : 13))
+                    .lineLimit(1)
+                    .frame(maxWidth: compact ? .infinity : 260, alignment: .leading)
+                if !extras.mixLabel.isEmpty {
+                    if compact { Spacer(minLength: 0) }
+                    MixTag(text: model.player.isMixing ? "MIXING" : extras.mixLabel.uppercased())
+                }
+            }
+            .padding(.horizontal, compact ? 10 : 12)
+            .padding(.vertical, 7)
+            .modifier(UpNextBackground(compact: compact))
+            .help(next.author.isEmpty ? next.title : "\(next.title) · \(next.author)")
+            .transition(.opacity)
+        }
+    }
+}
+
+private struct UpNextBackground: ViewModifier {
+    let compact: Bool
+    func body(content: Content) -> some View {
+        if compact {
+            content.background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(0.06)))
+        } else {
+            content.encoreGlass(cornerRadius: 12)
+        }
+    }
+}
+
+/// The gradient tag for how the next track comes in.
+struct MixTag: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10, weight: .heavy, design: .rounded))
+            .tracking(0.5)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.signature))
+            .fixedSize()
     }
 }
 
@@ -486,7 +559,9 @@ struct AudioSourceBadge: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { _ in
             let state = currentState
-            if model.player.hasMedia {
+            // Only shown when something needs the listener (permission, a failure);
+            // the visuals themselves show whether they follow the sound.
+            if model.player.hasMedia, needsAttention(state) {
                 Button {
                     if case .needsPermission = state { AudioTap.openPrivacySettings() }
                 } label: {
@@ -526,6 +601,14 @@ struct AudioSourceBadge: View {
     }
 
     private func isLive(_ s: State) -> Bool { if case .live = s { return true }; return false }
+
+    private func needsAttention(_ s: State) -> Bool {
+        switch s {
+        case .live: return false
+        case .needsPermission: return true
+        case .simulated(let reason): return reason == "capture failed" || reason == "needs macOS 14.2"
+        }
+    }
 
     private func color(_ s: State) -> Color {
         switch s {

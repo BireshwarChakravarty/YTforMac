@@ -598,8 +598,12 @@ enum Scripts {
         },
         // DJ mix. The incoming deck starts silent at the music and rises while
         // the outgoing deck falls, both on equal-power curves.
-        mixIn(seconds, startAt) {
+        mixIn(seconds, startAt, rate) {
           holdAutoplay = false; outgoing = false;
+          // Tempo match: stretch (pitch kept) to the outgoing track's tempo.
+          const r = +rate || 1;
+          const vr = video();
+          if (vr && r !== 1) { try { vr.preservesPitch = true; vr.playbackRate = r; } catch (e) {} }
           ramp = null; gain = 0; enforce();
           const v = video();
           const t = Math.max(0, +startAt || 0);
@@ -619,6 +623,17 @@ enum Scripts {
           pushState(true);
         },
         mixOut(seconds) { outgoing = true; fadeTo(0, seconds); },
+        // Glides the playback rate to `to` over `seconds` (after a tempo-matched mix).
+        easeRate(to, seconds) {
+          const v = video(); if (!v) return;
+          const from = v.playbackRate || 1, t0 = Date.now(), ms = Math.max(100, (+seconds || 0) * 1000);
+          const step = () => {
+            const p = Math.min(1, (Date.now() - t0) / ms);
+            try { v.playbackRate = from + (to - from) * (p * p * (3 - 2 * p)); } catch (e) {}
+            if (p < 1) setTimeout(step, 100); else pushState(true);
+          };
+          step();
+        },
         // Silent, held standby (in case the page was already loaded).
         prepareStandby(vol, m) { userVol = Math.max(0, Math.min(100, +vol || 0)); userMuted = !!m; ramp = null; gain = 0; enforce(); },
         stop() { outgoing = true; const v = video(); try { v && v.pause(); } catch (e) {} call('pauseVideo'); },

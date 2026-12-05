@@ -62,23 +62,50 @@ final class PlaybackExtras {
     @ObservationIgnored private var fading = false
     @ObservationIgnored private var lastNotifiedId = ""
     @ObservationIgnored private var loadTask: Task<Void, Never>?
-    // DJ mix: the next track is prepared on the player's standby deck shortly
-    // before the end, then mixed in. Without a standby (an ad, an error) the
-    // end fades out and the next video fades in on the same deck instead.
+    // Transitions: the next track is prepared on the player's standby deck
+    // shortly before the end, then mixed in. Without a standby (an ad, an
+    // error) the end fades out and the next video fades in on the same deck.
     @ObservationIgnored private var preparedFor = ""
     @ObservationIgnored private var hasNext: Bool?
+    @ObservationIgnored private var nextId = ""
     @ObservationIgnored private var nextIntroEnd: Double = 0
     @ObservationIgnored private var fallbackFading = false
-    @ObservationIgnored private var fallbackFadeIn = false
+    @ObservationIgnored private var lastFadeLength: Double = 6
     @ObservationIgnored private var pausedInFadeSince: Date?
-    /// Where the music ends: SponsorBlock's non-music outro, if any, else the end.
+    /// Where the music ends: SponsorBlock's non-music outro, or where the
+    /// track audibly winds down; else the end.
     @ObservationIgnored private var musicEnd: Double?
     @ObservationIgnored private var skipResumeFor = ""
     @ObservationIgnored private var outroSkippedFor = ""
+    @ObservationIgnored private var mixScheduled = false
+    @ObservationIgnored private var quietSince: Date?
+    @ObservationIgnored private let beats: BeatTracker
+    @ObservationIgnored private var estimate: BeatTracker.Estimate?
+    @ObservationIgnored private var estimateAt = Date.distantPast
+    @ObservationIgnored private var lastPeek = Date.distantPast
+    @ObservationIgnored private var upNextTask: Task<Void, Never>?
 
-    init(player: PlayerEngine, settings: AppSettings) {
+    // MARK: Up next and the mix plan (for the UI)
+
+    struct UpNext: Equatable {
+        let id: String
+        var title: String
+        var author: String
+        var image: NSImage?
+    }
+    /// The track that comes next (the playlist's next item or YouTube's autoplay pick).
+    private(set) var upNext: UpNext?
+    /// Where in this track the mix begins (for the scrubber), when one is planned.
+    private(set) var mixStart: Double?
+    /// How the next track will come in: "DJ Mix · 16 bars", "Crossfade · 6 s".
+    private(set) var mixLabel = ""
+    /// This track's tempo, once known.
+    private(set) var bpm: Double?
+
+    init(player: PlayerEngine, settings: AppSettings, beats: BeatTracker) {
         self.player = player
         self.settings = settings
+        self.beats = beats
         timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -102,10 +129,10 @@ final class PlaybackExtras {
         }
         let mixedIn = player.takeMixedIn(currentId)
         if mixedIn {
-            // Arrived through a DJ mix: the deck is already rising on its own curve.
-        } else if fallbackFading, settings.crossfade > 0 {
+            // Arrived through a mix: the deck is already rising on its own curve.
+        } else if fallbackFading, settings.transition != .off {
             // The last track faded out on this deck: fade this one in.
-            player.fade(to: 1, over: settings.crossfade)
+            player.fade(to: 1, over: lastFadeLength)
         } else if player.fadeLevel != 1 {
             player.fade(to: 1, over: 0.3)
         }
@@ -114,8 +141,18 @@ final class PlaybackExtras {
         pausedInFadeSince = nil
         preparedFor = ""
         hasNext = nil
+        nextId = ""
         nextIntroEnd = 0
         musicEnd = nil
+        mixScheduled = false
+        quietSince = nil
+        estimate = nil
+        beats.reset()
+        upNextTask?.cancel()
+        if upNext != nil { upNext = nil }
+        if mixStart != nil { mixStart = nil }
+        lastPeek = Date().addingTimeInterval(-4)   // look up the next track in ~2 s
+        bpm = TempoStore.shared.bpm(for: currentId)
         let id = currentId
         if mixedIn { skipResumeFor = id }
         loadTask = Task { [weak self] in
@@ -157,10 +194,26 @@ final class PlaybackExtras {
         }
     }
 
-    // MARK: DJ mix
+    // MARK: Transitions
+
+    /// The mix length in seconds and its label, for the current settings and tempo.
+    private func mixPlan(bpm: Double?) -> (seconds: Double, label: String)? {
+        switch settings.transition {
+        case .off:
+            return nil
+        case .crossfade:
+            let s = settings.crossfadeSeconds
+            return (s, "Crossfade · \(Int(s)) s")
+        case .djMix:
+            guard let bpm, bpm > 0 else { return (10, "DJ Mix") }
+            let bar = 4 * 60 / bpm
+            var bars = settings.mixBars
+            if bars <= 0 { bars = 16 * bar <= 30 ? 16 : 8 }
+            return (min(36, max(5, Double(bars) * bar)), "DJ Mix · \(bars) bars")
+        }
+    }
 
     private func mixTick(_ t: Double) {
-        let xf = settings.crossfade
         // Paused in the middle of a fade: bring the volume back, it re-arms on play.
         if fallbackFading, !player.isPlaying {
             if pausedInFadeSince == nil { pausedInFadeSince = Date() }
@@ -171,42 +224,87 @@ final class PlaybackExtras {
             return
         }
         pausedInFadeSince = nil
+
+        // Tempo: measured about once a second; confident readings are
+        // remembered so a later mix into this track can match it.
+        if Date().timeIntervalSince(estimateAt) > 1 {
+            estimateAt = Date()
+            estimate = player.isPlaying && !player.isAd ? beats.estimate() : nil
+            if let e = estimate, e.confidence > 0.5, !player.isMixing, t > 20, player.duration - t > 30 {
+                TempoStore.shared.observe(id: currentId, bpm: e.bpm)
+            }
+            let known = TempoStore.shared.bpm(for: currentId) ?? (player.isMixing ? nil : estimate?.bpm)
+            if let known, bpm.map({ abs($0 - known) > 0.5 }) ?? true { bpm = known }
+        }
+
+        // Up next: what YouTube will play after this (refreshed every few seconds).
+        if player.isPlaying, !player.isAd, !player.isMixing, Date().timeIntervalSince(lastPeek) > 6 {
+            lastPeek = Date()
+            let id = currentId
+            player.peekNext { [weak self] next in
+                guard let self, id == self.currentId else { return }
+                self.setUpNext(next)
+            }
+        }
+
         var sleepingAtEnd = false
         if case .endOfVideo = sleep { sleepingAtEnd = true }
-        guard xf > 0, !fading, !sleepingAtEnd, !player.isLive, !player.isAd, !player.isMixing,
-              player.duration > xf * 3 + 10 else {
+        let plan = mixPlan(bpm: bpm)
+        let label = plan?.label ?? ""
+        if label != mixLabel { mixLabel = label }
+        guard let plan, !fading, !sleepingAtEnd, !player.isLive, !player.isAd, !player.isMixing,
+              player.duration > plan.seconds * 3 + 10 else {
             if sleepingAtEnd { player.cancelStandby() }
+            if mixStart != nil, !player.isMixing { mixStart = nil }
             return
         }
+        let length = plan.seconds
+
+        // DJ Mix: a track that audibly winds down before its end (a long
+        // fade, a quiet outro) is mixed out of there.
+        if settings.transition == .djMix, musicEnd == nil || musicEnd == player.duration {
+            let left = player.duration - t
+            if player.isPlaying, left < 75, left > length + 2, let level = beats.relativeLevel, level < 0.3 {
+                if quietSince == nil { quietSince = Date() }
+                if let q = quietSince, Date().timeIntervalSince(q) > 2.5 { musicEnd = t + length }
+            } else {
+                quietSince = nil
+            }
+        }
+
         let end = min(player.duration, musicEnd ?? player.duration)
         let left = end - t
+        let start = upNext != nil || hasNext == true ? max(0, end - length) : nil
+        if start.map({ s in mixStart.map { abs($0 - s) > 0.5 } ?? true }) ?? (mixStart != nil) { mixStart = start }
 
-        // ~25 s before the end: load the next track silently on the standby deck.
-        if player.isPlaying, left <= xf + 25, left > 0.5, preparedFor != currentId {
+        // ~25 s before the mix: load the next track silently on the standby deck.
+        if player.isPlaying, left <= length + 25, left > 0.5, preparedFor != currentId {
             preparedFor = currentId
             let id = currentId
-            player.prepareNext { [weak self] nextId in
+            player.prepareNext { [weak self] next in
                 guard let self, id == self.currentId else { return }
-                self.hasNext = nextId != nil
-                guard let nextId, self.settings.sponsorBlock else { return }
+                self.hasNext = next != nil
+                self.nextId = next ?? ""
+                guard let next, self.settings.sponsorBlock else { return }
                 // Start the next track where its music starts.
                 Task { [weak self] in
-                    let segs = await Self.fetchSegments(id: nextId, categories: ["music_offtopic", "intro"])
+                    let segs = await Self.fetchSegments(id: next, categories: ["music_offtopic", "intro"])
                     guard let self, id == self.currentId else { return }
                     if let s = segs.first(where: { $0.start < 1.5 && $0.end < 90 }) { self.nextIntroEnd = s.end }
                 }
             }
         }
 
-        if left <= xf, left > 0.3, player.isPlaying, !fallbackFading {
+        if left <= length + 0.05, left > 0.3, player.isPlaying, !fallbackFading, !mixScheduled {
             if player.standbyReady {
-                player.beginMix(over: left, startAt: nextIntroEnd)
-            } else if hasNext == true && (player.standbyFailed || left < xf * 0.6) {
+                startMix(end: end, length: length)
+            } else if hasNext == true && (player.standbyFailed || left < length * 0.6) {
                 // No standby to mix in: fade out here, the next fades in.
                 fallbackFading = true
+                lastFadeLength = min(length, 10)
                 player.fade(to: 0, over: left)
             }
-        } else if fallbackFading, left > xf + 1 {
+        } else if fallbackFading, left > length + 1 {
             fallbackFading = false              // seeked back out of the fade
             player.fade(to: 1, over: 0.4)
         } else if fallbackFading, left <= 0.3, end < player.duration - 2, outroSkippedFor != currentId {
@@ -214,6 +312,64 @@ final class PlaybackExtras {
             outroSkippedFor = currentId
             player.next()
         }
+    }
+
+    /// Crossfade: now. DJ Mix: on the next beat, with the incoming track
+    /// time-stretched to this one's tempo when both are known.
+    private func startMix(end: Double, length: Double) {
+        let intro = nextIntroEnd
+        guard settings.transition == .djMix, let e = estimate,
+              Date().timeIntervalSince(estimateAt) < 1.5 else {
+            player.beginMix(over: max(1.5, end - player.position()), startAt: intro)
+            return
+        }
+        var rate: Double?
+        let outgoingBPM = bpm ?? e.bpm
+        if settings.matchTempo, let b = TempoStore.shared.bpm(for: nextId) {
+            rate = TempoStore.matchRate(outgoing: outgoingBPM, incoming: b)
+        }
+        // The incoming deck takes a moment to make sound; start it a little early.
+        let latency = 0.12
+        var delay = e.nextBeat - CFAbsoluteTimeGetCurrent() - latency
+        while delay < 0.03 { delay += e.period }
+        mixScheduled = true
+        let id = currentId
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, id == self.currentId, self.player.isPlaying, self.player.standbyReady,
+                      !self.player.isMixing else { self?.mixScheduled = false; return }
+                self.player.beginMix(over: max(2, end - self.player.position()), startAt: intro, rate: rate)
+            }
+        }
+    }
+
+    private func setUpNext(_ id: String?) {
+        guard let id, !id.isEmpty else {
+            if upNext != nil { upNext = nil }
+            return
+        }
+        guard upNext?.id != id else { return }
+        upNext = UpNext(id: id, title: "", author: "", image: nil)
+        upNextTask?.cancel()
+        upNextTask = Task { [weak self] in
+            async let art = ArtworkLoader.shared.artwork(for: id)
+            let meta = await Self.oEmbed(id: id)
+            let image = (await art)?.image
+            guard let self, !Task.isCancelled, self.upNext?.id == id else { return }
+            self.upNext = UpNext(id: id, title: meta?.title ?? "", author: meta?.author ?? "", image: image)
+        }
+    }
+
+    /// A video's title and channel from YouTube's public oEmbed endpoint.
+    private static func oEmbed(id: String) async -> (title: String, author: String)? {
+        var c = URLComponents(string: "https://www.youtube.com/oembed")!
+        c.queryItems = [URLQueryItem(name: "url", value: "https://www.youtube.com/watch?v=\(id)"),
+                        URLQueryItem(name: "format", value: "json")]
+        guard let url = c.url,
+              let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return (json["title"] as? String ?? "", json["author_name"] as? String ?? "")
     }
 
     // MARK: Sleep timer

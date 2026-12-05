@@ -13,7 +13,7 @@ final class AppModel {
     let browser: BrowserEngine
     let visualizer = VisualizerEngine()
     let lyrics = LyricsService()
-    @ObservationIgnored let audioTap = AudioTap()
+    @ObservationIgnored let audioTap: AudioTap
     @ObservationIgnored private var visualizerOnScreen = false
     @ObservationIgnored private(set) var nowPlaying: NowPlayingCenter!
     /// SponsorBlock, chapters, the sleep timer, resume and notifications.
@@ -32,8 +32,10 @@ final class AppModel {
     @ObservationIgnored var openMainWindow: (() -> Void)?
 
     private init() {
+        let tap = AudioTap()
+        audioTap = tap
         player = PlayerEngine(settings: AppSettings.shared)
-        extras = PlaybackExtras(player: player, settings: AppSettings.shared)
+        extras = PlaybackExtras(player: player, settings: AppSettings.shared, beats: tap.beats)
         browser = BrowserEngine(settings: AppSettings.shared)
         nowPlaying = NowPlayingCenter(player: player)
         lyrics.player = player
@@ -76,6 +78,7 @@ final class AppModel {
             player.restoreLastSession()
         }
         if player.hasMedia { destination = .nowPlaying }
+        refreshAudioCapture()
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--show"), i + 1 < args.count, let d = Destination(rawValue: args[i + 1]) {
             select(d)
@@ -199,7 +202,8 @@ final class AppModel {
 
     /// Runs the system-audio tap only while a visualiser is on screen.
     func refreshAudioCapture() {
-        let active = visualizerOnScreen && settings.visualizerUsesAudio
+        // DJ Mix listens for the beat, so it needs the tap too.
+        let active = (visualizerOnScreen || settings.transition == .djMix) && settings.visualizerUsesAudio
         audioTap.setActive(active, playing: player.isPlaying)
         if !active { visualizer.audioStatus = settings.visualizerUsesAudio ? .idle : .idle }
     }
