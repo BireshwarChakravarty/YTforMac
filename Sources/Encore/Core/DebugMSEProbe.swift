@@ -50,7 +50,7 @@ enum DebugMSEProbe {
         return JSON.stringify(out);
         """
         do {
-            let result = try await webView.callAsyncJavaScript(js, arguments: ["b64": toneBase64], in: nil, in: .page)
+            let result: Any? = try await webView.callAsyncJavaScript(js, arguments: ["b64": toneBase64] as [String: Any], in: nil, in: .page)
             return result as? String ?? "no result"
         } catch {
             return "error: \(error)"
