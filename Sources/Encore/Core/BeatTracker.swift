@@ -17,12 +17,17 @@ final class BeatTracker: @unchecked Sendable {
         let confidence: Double
         /// Wall-clock time (CFAbsoluteTime) of the next beat.
         let nextBeat: CFAbsoluteTime
+        /// Wall-clock time of the next downbeat ("1" of the bar), or nil when
+        /// the bar isn't clear.
+        let nextDownbeat: CFAbsoluteTime?
         var period: Double { 60 / bpm }
     }
 
     private var lock = os_unfair_lock()
     private static let capacity = 1024
     private var onset = [Float](repeating: 0, count: BeatTracker.capacity)
+    /// Bass level per frame (for finding the downbeat, which hits hardest).
+    private var bass = [Float](repeating: 0, count: BeatTracker.capacity)
     private var write = 0
     private var filled = 0
     private var frameRate: Double = 48_000 / 512
@@ -42,7 +47,7 @@ final class BeatTracker: @unchecked Sendable {
     /// Call on a track change: the old track's rhythm says nothing about the new one.
     func reset() {
         os_unfair_lock_lock(&lock)
-        for i in onset.indices { onset[i] = 0 }
+        for i in onset.indices { onset[i] = 0; bass[i] = 0 }
         write = 0; filled = 0; count = 0
         energy = 0; lowEnergy = 0; previousLog = 0
         fastLevel = 0; slowLevel = 0; slowSeconds = 0
@@ -65,6 +70,7 @@ final class BeatTracker: @unchecked Sendable {
                 let e = (lowEnergy * 4 + energy) / Float(hop)
                 let logE = log10f(e + 1e-9)
                 onset[write] = max(0, logE - previousLog)
+                bass[write] = sqrtf(lowEnergy / Float(hop))
                 previousLog = logE
                 write = (write + 1) % Self.capacity
                 filled = min(Self.capacity, filled + 1)
@@ -97,7 +103,12 @@ final class BeatTracker: @unchecked Sendable {
         let fr = frameRate
         let last = lastFrameTime
         var o = [Float](repeating: 0, count: n)
-        for i in 0..<n { o[i] = onset[(write - n + i + Self.capacity * 2) % Self.capacity] }
+        var lowLevel = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            let j = (write - n + i + Self.capacity * 2) % Self.capacity
+            o[i] = onset[j]
+            lowLevel[i] = bass[j]
+        }
         os_unfair_lock_unlock(&lock)
         guard n >= Int(fr * 6), CFAbsoluteTimeGetCurrent() - last < 0.5 else { return nil }
 
@@ -152,10 +163,35 @@ final class BeatTracker: @unchecked Sendable {
             if s > bestPhaseScore { bestPhaseScore = s; bestPhase = Double(p) }
         }
         let periodSeconds = period / fr
-        var beat = last - bestPhase / fr
+        let lastBeatTime = last - bestPhase / fr
+        var beat = lastBeatTime
         let now = CFAbsoluteTimeGetCurrent()
         while beat <= now { beat += periodSeconds }
-        return Estimate(bpm: 60 / periodSeconds, confidence: confidence, nextBeat: beat)
+
+        // Downbeats: in most music the "1" of each bar hits hardest. Sum the
+        // bass peak of every 4th beat for each of the four offsets.
+        var classes = [Float](repeating: 0, count: 4)
+        var k = 0
+        var pos = Double(n - 1) - bestPhase
+        while pos >= 1 {
+            let i = Int(pos.rounded())
+            var e: Float = 0
+            for j in max(0, i - 1)...min(n - 1, i + 4) { e = max(e, lowLevel[j]) }
+            classes[k % 4] += e
+            k += 1
+            pos -= period
+        }
+        var downbeat: CFAbsoluteTime?
+        let total = classes.reduce(0, +)
+        if k >= 12, total > 0, let strongest = classes.indices.max(by: { classes[$0] < classes[$1] }),
+           classes[strongest] / (total / 4) > 1.25 {
+            // Beat k (counting back from the last one, k = 0) is a downbeat when
+            // k % 4 == strongest; find the first one after now.
+            var t = lastBeatTime - Double(strongest) * periodSeconds
+            while t <= now { t += 4 * periodSeconds }
+            downbeat = t
+        }
+        return Estimate(bpm: 60 / periodSeconds, confidence: confidence, nextBeat: beat, nextDownbeat: downbeat)
     }
 }
 
@@ -164,24 +200,26 @@ final class BeatTracker: @unchecked Sendable {
 @MainActor
 final class TempoStore {
     static let shared = TempoStore()
-    /// id: [bpm, beat phase in seconds of video time (0 ..< 60/bpm)]
+    /// id: [bpm, downbeat phase in seconds of video time (0 ..< one bar)]
     private var tempos: [String: [Double]]
     private var pending: (id: String, values: [Double]) = ("", [])
 
     private init() {
-        tempos = UserDefaults.standard.dictionary(forKey: "trackTempos2") as? [String: [Double]] ?? [:]
+        tempos = UserDefaults.standard.dictionary(forKey: "trackTempos3") as? [String: [Double]] ?? [:]
     }
 
     func bpm(for id: String) -> Double? { tempos[id]?.first }
 
-    /// Where in the video a beat falls (any beat; the grid repeats every 60/bpm s).
+    /// Where in the video a downbeat (or, failing that, a beat) falls; the grid
+    /// repeats every bar.
     func beatPhase(for id: String) -> Double? {
         guard let v = tempos[id], v.count > 1 else { return nil }
         return v[1]
     }
 
-    /// Records a confident estimate (`beatAt`: the video time of a beat); a
-    /// tempo is kept once three readings in a row agree.
+    /// Records a confident estimate (`beatAt`: the video time of a downbeat,
+    /// or of a beat when the bar isn't clear); a tempo is kept once three
+    /// readings in a row agree.
     func observe(id: String, bpm: Double, beatAt: Double) {
         guard !id.isEmpty, bpm > 0 else { return }
         if pending.id != id { pending = (id, []) }
@@ -190,13 +228,13 @@ final class TempoStore {
         let recent = pending.values.suffix(3)
         guard recent.count == 3, let lo = recent.min(), let hi = recent.max(), hi / lo < 1.02 else { return }
         let value = recent.reduce(0, +) / 3
-        let period = 60 / value
+        let period = 4 * 60 / value      // one bar
         let phase = (beatAt.truncatingRemainder(dividingBy: period) + period).truncatingRemainder(dividingBy: period)
         if let old = tempos[id], abs(old[0] - value) / value < 0.01, old.count > 1,
            abs(old[1] - phase) < 0.03 || abs(abs(old[1] - phase) - period) < 0.03 { return }
         tempos[id] = [value, phase]
         if tempos.count > 2000 { tempos.removeValue(forKey: tempos.keys.first!) }
-        UserDefaults.standard.set(tempos, forKey: "trackTempos2")
+        UserDefaults.standard.set(tempos, forKey: "trackTempos3")
     }
 
     /// The playback rate that brings `incoming` to `outgoing`'s tempo when the

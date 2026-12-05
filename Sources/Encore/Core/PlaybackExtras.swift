@@ -209,22 +209,38 @@ final class PlaybackExtras {
         return TempoStore.matchRate(outgoing: a, incoming: b)
     }
 
-    /// The mix length in seconds and its label, for the current settings and tempo.
-    private func mixPlan() -> (seconds: Double, label: String)? {
+    /// How the next track comes in.
+    enum MixStyle: Equatable {
+        /// Crossfade mode: a fixed-length equal-power overlap.
+        case crossfade
+        /// Tempos match: a long blend on the bar, swapped halfway.
+        case blend
+        /// Tempos differ or aren't known: the new track drops in on the downbeat.
+        case drop
+        /// No beat to follow (no audio access yet): a short swap.
+        case quick
+    }
+
+    /// The mix: its length in seconds, how it sounds, and its label.
+    private func mixPlan() -> (seconds: Double, style: MixStyle, label: String)? {
         switch settings.transition {
         case .off:
             return nil
         case .crossfade:
             let s = settings.crossfadeSeconds
-            return (s, "Crossfade · \(Int(s)) s")
+            return (s, .crossfade, "Crossfade · \(Int(s)) s")
         case .djMix:
-            guard let bpm, bpm > 0 else { return (8, "DJ Mix") }
+            guard let bpm, bpm > 0 else { return (4, .quick, "DJ Mix") }
             let bar = 4 * 60 / bpm
-            // Beats that aren't tempo-matched drift apart, so their overlap stays short.
-            let matched = tempoMatch != nil
-            var bars = settings.mixBars > 0 ? settings.mixBars : (matched ? 8 : 4)
-            if !matched { bars = min(bars, 4) }
-            return (min(32, max(4, Double(bars) * bar)), "DJ Mix · \(bars) bars")
+            if tempoMatch != nil {
+                let bars = settings.mixBars > 0 ? settings.mixBars : 8
+                return (min(40, Double(bars) * bar), .blend, "DJ Mix · \(bars) bars")
+            }
+            // A drop needs to know where the next track's downbeat is (it has
+            // played before); otherwise a short swap starting on this one's downbeat.
+            let next = nextId.isEmpty ? (upNext?.id ?? "") : nextId
+            if TempoStore.shared.beatPhase(for: next) != nil { return (bar, .drop, "DJ Mix · drop") }
+            return (min(8, 2 * bar), .quick, "DJ Mix · 2 bars")
         }
     }
 
@@ -248,7 +264,7 @@ final class PlaybackExtras {
             // Not while time-stretched after a mix: the reading would be off by the rate.
             if let e = estimate, e.confidence > 0.5, !player.isMixing, abs(player.rate - 1) < 0.001,
                t > 20, player.duration - t > 30 {
-                let beatAt = player.position(at: Date(timeIntervalSinceReferenceDate: e.nextBeat))
+                let beatAt = player.position(at: Date(timeIntervalSinceReferenceDate: e.nextDownbeat ?? e.nextBeat))
                 TempoStore.shared.observe(id: currentId, bpm: e.bpm, beatAt: beatAt)
             }
             // The tempo is locked once known, so the plan (and the scrubber's
@@ -274,6 +290,7 @@ final class PlaybackExtras {
         if case .endOfVideo = sleep { sleepingAtEnd = true }
         let plan = mixPlan()
         let label = plan?.label ?? ""
+        let bar = bpm.map { 4 * 60 / $0 } ?? 0
         if label != mixLabel { mixLabel = label }
         guard let plan, !fading, !sleepingAtEnd, !player.isLive, !player.isAd, !player.isMixing,
               player.duration > plan.seconds * 3 + 10 else {
@@ -319,9 +336,12 @@ final class PlaybackExtras {
             }
         }
 
-        if left <= length + 0.05, left > 0.3, player.isPlaying, !fallbackFading, !mixScheduled {
+        // Blends and drops wait for the next downbeat, so they arm a bar early
+        // and still finish by the end of the music.
+        let lead = plan.style == .crossfade ? 0 : bar
+        if left <= length + lead + 0.05, left > 0.3, player.isPlaying, !fallbackFading, !mixScheduled {
             if player.standbyReady {
-                startMix(end: end, length: length)
+                startMix(end: end, length: length, style: plan.style)
             } else if hasNext == true && (player.standbyFailed || left < length * 0.6) {
                 // No standby to mix in: fade out here, the next fades in.
                 fallbackFading = true
@@ -338,39 +358,45 @@ final class PlaybackExtras {
         }
     }
 
-    /// Crossfade: now. DJ Mix: on the next beat, with the incoming track
-    /// time-stretched to this one's tempo when both are known.
-    private func startMix(end: Double, length: Double) {
+    /// Crossfade and quick swaps start now. Blends and drops start on the next
+    /// downbeat (or beat, when the bar isn't clear), with the incoming track
+    /// starting on one of its own downbeats and, for blends, time-stretched to
+    /// this track's tempo.
+    private func startMix(end: Double, length: Double, style: MixStyle) {
         var intro = nextIntroEnd
-        // Start the next track on one of its own beats (when Encore knows where
-        // they fall), so its kick lands with this one's.
         let id = nextId.isEmpty ? (upNext?.id ?? "") : nextId
-        if settings.transition == .djMix, let b = TempoStore.shared.bpm(for: id),
+        if style == .blend || style == .drop, let b = TempoStore.shared.bpm(for: id),
            let phase = TempoStore.shared.beatPhase(for: id) {
-            let period = 60 / b
-            intro = phase + max(0, ((intro - phase) / period).rounded(.up)) * period
+            let barB = 4 * 60 / b
+            intro = phase + max(0, ((intro - phase) / barB).rounded(.up)) * barB
         }
-        guard settings.transition == .djMix, let e = estimate,
+        let curves: PlayerEngine.MixCurves? = {
+            switch style {
+            case .crossfade: return nil
+            case .blend, .quick: return .swap
+            case .drop: return .drop
+            }
+        }()
+        guard style != .crossfade, let e = estimate,
               Date().timeIntervalSince(estimateAt) < 1.5 else {
-            // No beat to follow (crossfade, or no audio access): straight away.
-            player.beginMix(over: max(1.5, end - player.position()), startAt: intro,
-                            curves: settings.transition == .djMix ? .swap : nil)
+            player.beginMix(over: max(1.5, min(length, end - player.position())), startAt: intro, curves: curves)
             return
         }
-        let rate = tempoMatch.flatMap { $0 == 1 ? nil : $0 }
+        let rate = style == .blend ? tempoMatch.flatMap { $0 == 1 ? nil : $0 } : nil
         // The incoming deck takes a moment to make sound; start it a little early.
         let latency = 0.12
-        var delay = e.nextBeat - CFAbsoluteTimeGetCurrent() - latency
-        while delay < 0.03 { delay += e.period }
+        var target = e.nextDownbeat ?? e.nextBeat
+        let step = e.nextDownbeat == nil ? e.period : 4 * e.period
+        while target - CFAbsoluteTimeGetCurrent() - latency < 0.03 { target += step }
+        let delay = target - CFAbsoluteTimeGetCurrent() - latency
         mixScheduled = true
         let current = currentId
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, current == self.currentId, self.player.isPlaying, self.player.standbyReady,
                       !self.player.isMixing else { self?.mixScheduled = false; return }
-                // Whole bars from this beat, so the swap halfway lands on a beat too.
                 let room = self.player.duration - self.player.position() - 0.2
-                self.player.beginMix(over: max(2, min(length, room)), startAt: intro, rate: rate, curves: .swap)
+                self.player.beginMix(over: max(1, min(length, room)), startAt: intro, rate: rate, curves: curves)
             }
         }
     }

@@ -215,7 +215,8 @@ final class AppSettings {
         let legacy = defaults.object(forKey: "crossfade") == nil ? nil : defaults.double(forKey: "crossfade")
         transition = string("transition", legacy == 0 ? TransitionMode.off : TransitionMode.djMix)
         crossfadeSeconds = double("crossfadeSeconds", legacy.map { $0 > 0 ? $0 : 6 } ?? 6)
-        mixBars = defaults.object(forKey: "mixBars") == nil ? 0 : defaults.integer(forKey: "mixBars")
+        let bars = defaults.object(forKey: "mixBars") == nil ? 0 : defaults.integer(forKey: "mixBars")
+        mixBars = bars == 16 || bars == 32 ? bars : 0
         matchTempo = bool("matchTempo", true)
         lastURL = defaults.string(forKey: "lastURL")
         lastPosition = double("lastPosition", 0)

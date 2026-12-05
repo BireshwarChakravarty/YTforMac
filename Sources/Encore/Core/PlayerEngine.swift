@@ -414,6 +414,13 @@ final class PlayerEngine: NSObject {
             incoming: [[0, 0], [0.45, 0.25], [0.5, 0.28], [0.62, 1], [1, 1]],
             outgoing: [[0, 1], [0.5, 1], [0.62, 0.25], [0.85, 0.08], [1, 0]]
         )
+        /// The drop: the new track comes in on the downbeat at full volume
+        /// and the old one is gone within a beat (tempos that don't match
+        /// would clash in any overlap). Used over one bar.
+        static let drop = MixCurves(
+            incoming: [[0, 0], [0.04, 1], [1, 1]],
+            outgoing: [[0, 1], [0.04, 0.45], [0.25, 0], [1, 0]]
+        )
         var js: (String, String) {
             func enc(_ p: [[Double]]) -> String { "[" + p.map { "[\($0[0]),\($0[1])]" }.joined(separator: ",") + "]" }
             return (enc(incoming), enc(outgoing))

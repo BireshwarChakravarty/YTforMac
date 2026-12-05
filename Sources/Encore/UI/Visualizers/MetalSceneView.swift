@@ -360,6 +360,8 @@ final class SceneRenderer: NSObject, MTKViewDelegate {
 
     @MainActor
     private func render(_ view: MTKView) {
+        // Hidden behind other windows or minimised: don't spend the GPU.
+        guard view.window?.occlusionState.contains(.visible) == true else { return }
         updateDrawableSize(view)
         let ctx = MetalContext.shared
         let size = view.drawableSize

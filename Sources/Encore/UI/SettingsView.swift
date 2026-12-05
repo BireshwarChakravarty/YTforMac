@@ -86,13 +86,12 @@ private struct PlaybackSettings: View {
                         ForEach([3.0, 6.0, 8.0, 10.0, 12.0], id: \.self) { Text("\(Int($0)) seconds").tag($0) }
                     }
                 case .djMix:
-                    Picker("Mix length", selection: $settings.mixBars) {
-                        Text("Auto (8–16 bars)").tag(0)
-                        Text("8 bars").tag(8)
+                    Picker("Blend length", selection: $settings.mixBars) {
+                        Text("8 bars").tag(0)
                         Text("16 bars").tag(16)
                         Text("32 bars").tag(32)
                     }
-                    Toggle("Match tempos when Encore knows both tracks", isOn: $settings.matchTempo)
+                    Toggle("Blend tracks whose tempos match (time-stretched, pitch kept)", isOn: $settings.matchTempo)
                 }
             } footer: {
                 Text(transitionFooter(settings.transition))
@@ -129,7 +128,7 @@ private func transitionFooter(_ mode: TransitionMode) -> String {
     case .crossfade:
         return "The next track loads silently in the background and comes in while this one goes out, over a fixed time."
     case .djMix:
-        return "Like a DJ: the next track loads silently, then comes in on the beat while this one goes out, over whole bars. The mix lands where the music winds down, and with SponsorBlock on the next track starts where its music starts. Tempos are matched (without changing pitch) once Encore has heard both tracks before; it listens through the same audio permission as the visualisers."
+        return "Like a DJ, Encore listens for the beat and the bar. When two tracks' tempos match (Encore learns a track's tempo the first time it plays), the next one is blended in on the downbeat: it comes in low, the two swap on the beat halfway, and this one goes out. When tempos differ, any long overlap would clash: a track Encore has heard before drops in on its downbeat, and a new one comes in with a short two-bar swap. The mix lands where the music winds down, and with SponsorBlock on the next track starts where its music starts. Encore listens through the same audio permission as the visualisers."
     }
 }
 
