@@ -228,8 +228,28 @@ enum Scripts {
         quality: 'auto',
       }, window.__encoreInitial || {});
 
-      // Hold autoplay when restoring the last session on launch.
-      let holdAutoplay = location.hash.indexOf('encore-hold') !== -1;
+      // Hold autoplay when restoring the last session on launch, and on the
+      // standby deck, which preloads the next track silently for a DJ mix.
+      const isStandby = location.hash.indexOf('encore-standby') !== -1;
+      let holdAutoplay = isStandby || location.hash.indexOf('encore-hold') !== -1;
+      // Drop the marker from the address, so going back to this page later
+      // loads it normally instead of held (or silent).
+      if (holdAutoplay) { try { history.replaceState(history.state, '', location.pathname + location.search); } catch (e) {} }
+      // While held, the page's own play() is refused the way Safari refuses
+      // autoplay, so the media never starts at all (no blip of sound, and the
+      // held page never shows up in Control Center). The standby holds until
+      // it's mixed in; a launch restore for a few seconds, or until a click.
+      const holdUntil = isStandby ? Infinity : Date.now() + 6000;
+      try {
+        const origPlay = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function () {
+          if (holdAutoplay && Date.now() < holdUntil) {
+            return Promise.reject(new DOMException('Held by Encore', 'NotAllowedError'));
+          }
+          return origPlay.apply(this, arguments);
+        };
+      } catch (e) {}
+      if (!isStandby) document.addEventListener('pointerdown', () => { holdAutoplay = false; }, true);
 
       // ---------- Media Session ----------
       // This page's media session is Encore's one entry in Control Center's Now
@@ -254,6 +274,13 @@ enum Scripts {
           try { original('seekto', (d) => { if (d && isFinite(d.seekTime)) post('remote', { command: 'seekTo', time: d.seekTime }); }); } catch (e) {}
         }
       } catch (e) {}
+
+      // ---------- Volume and fades ----------
+      // Encore's volume (0-100) and mute, handed over by native on 'ready'.
+      // Fades are a gain on top, applied through YouTube's own setVolume so the
+      // player's loudness normalisation keeps working and nothing fights it.
+      let userVol = null, userMuted = null, gain = isStandby ? 0 : 1;
+      let ramp = null, rampTimer = null, lastEnforce = 0, outgoing = false;
 
       // ---------- Player access ----------
       const player = () => document.getElementById('movie_player');
@@ -286,8 +313,10 @@ enum Scripts {
           if (m) id = m[1];
         }
         const duration = v && isFinite(v.duration) ? v.duration : (call('getDuration') || 0);
-        const volume = call('getVolume');
-        const muted = call('isMuted');
+        // Encore's own volume is the truth once it has been handed over; the
+        // player's value moves during fades and must never be reported then.
+        const volume = userVol !== null ? userVol : call('getVolume');
+        const muted = userMuted !== null ? userMuted : call('isMuted');
         // Playability problems (sign-in walls, region locks, removed videos).
         let error = '';
         const visible = (el) => el && el.offsetParent !== null && (el.innerText || '').trim().length > 0;
@@ -310,6 +339,9 @@ enum Scripts {
           rate: v ? v.playbackRate : 1,
           volume: typeof volume === 'number' ? volume : (v ? Math.round(v.volume * 100) : 100),
           muted: typeof muted === 'boolean' ? muted : (v ? v.muted : false),
+          volumeKnown: userVol !== null,
+          loaded: v ? v.readyState >= 2 : false,
+          gain,
           isAd: isAd(),
           playlistId: params.get('list') || '',
           url: location.href,
@@ -405,18 +437,51 @@ enum Scripts {
       let lastVideoId = '';
       let lastAd = false;
       const onEvent = () => pushState(true);
+      const EVENTS = ['play', 'pause', 'playing', 'seeked', 'ratechange', 'durationchange', 'ended', 'loadedmetadata', 'waiting'];
+      // The player's volume changed. Outside fades and Encore's own changes
+      // that means the listener used YouTube's slider or keys: adopt it.
+      const onVolume = () => {
+        if (ramp || gain !== 1 || Date.now() - lastEnforce < 1500 || userVol === null) return;
+        const vol = call('getVolume'), m = call('isMuted');
+        if (typeof vol === 'number' && Math.abs(vol - userVol) >= 1) userVol = vol;
+        if (typeof m === 'boolean') userMuted = m;
+        pushState(false);
+      };
+      // Holds playback (launch restore, standby deck) before any sound is made.
+      const onPlay = () => {
+        if (!holdAutoplay) return;
+        if (!isStandby) holdAutoplay = false;   // the standby holds until it's mixed in
+        const v = video();
+        try { v && v.pause(); } catch (e) {}
+        call('pauseVideo');
+      };
+      // The outgoing deck of a mix never reaches 'ended', so YouTube's
+      // autoplay can't start the track the other deck is already playing.
+      const onTime = () => {
+        if (!outgoing) return;
+        const v = video();
+        if (v && isFinite(v.duration) && v.duration - v.currentTime < 0.6) { try { v.pause(); } catch (e) {} }
+      };
+      // Media events don't bubble, but a capturing listener on the document
+      // sees them, even for a video element that isn't wired up yet.
+      document.addEventListener('play', (e) => {
+        if (e.target instanceof HTMLMediaElement) { enforce(); onPlay(); }
+      }, true);
       const wire = () => {
         const v = video();
         if (!v || v === wired) return;
-        if (wired) ['play', 'pause', 'playing', 'seeked', 'ratechange', 'durationchange', 'ended', 'loadedmetadata', 'volumechange', 'waiting']
-          .forEach(n => wired.removeEventListener(n, onEvent));
+        if (wired) {
+          EVENTS.forEach(n => wired.removeEventListener(n, onEvent));
+          wired.removeEventListener('volumechange', onVolume);
+          wired.removeEventListener('timeupdate', onTime);
+          wired.removeEventListener('loadeddata', scheduleQuality);
+        }
         wired = v;
-        ['play', 'pause', 'playing', 'seeked', 'ratechange', 'durationchange', 'ended', 'loadedmetadata', 'volumechange', 'waiting']
-          .forEach(n => v.addEventListener(n, onEvent));
-        v.addEventListener('playing', () => {
-          if (holdAutoplay) { holdAutoplay = false; try { v.pause(); } catch (e) {} }
-        });
+        EVENTS.forEach(n => v.addEventListener(n, onEvent));
+        v.addEventListener('volumechange', onVolume);
+        v.addEventListener('timeupdate', onTime);
         v.addEventListener('loadeddata', scheduleQuality);
+        enforce();
       };
 
       // Periodic housekeeping: rewire, ads, "still watching?", state heartbeat.
@@ -427,9 +492,11 @@ enum Scripts {
           lastVideoId = s.videoId;
           scheduleQuality();
           applyCinema();
+          enforce();
           pushState(true);
         }
-        if (lastAd && !s.isAd) scheduleQuality();
+        if (lastAd && !s.isAd) { scheduleQuality(); enforce(); }
+        if (holdAutoplay && s.isAd) onPlay();
         lastAd = s.isAd;
         if (settings.autoSkipAds && s.isAd) {
           const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-container button');
@@ -446,18 +513,36 @@ enum Scripts {
       }, 500);
 
       // ---------- Command API (called from Swift) ----------
-      let fadeTarget = 1, fadeLevel = 1, fadeTimer = null;
-      const stepFade = () => {
-        fadeLevel += (fadeTarget - fadeLevel) * 0.18;
-        if (Math.abs(fadeTarget - fadeLevel) < 0.004) fadeLevel = fadeTarget;
-        const v = video();
-        if (v) {
-          const muted = call('isMuted');
-          const base = muted ? 0 : Math.max(0, Math.min(1, (call('getVolume') ?? 100) / 100));
-          const want = base * fadeLevel;
-          if (Math.abs(v.volume - want) > 0.002) v.volume = want;
+      // Puts the player at Encore's volume times the fade gain.
+      function enforce() {
+        if (userVol === null || !player()) return;
+        const want = Math.round(userVol * gain * 10) / 10;
+        const cur = call('getVolume');
+        if (typeof cur === 'number' && Math.abs(cur - want) >= 0.05) { lastEnforce = Date.now(); call('setVolume', want); }
+        const m = call('isMuted');
+        if (typeof m === 'boolean' && userMuted !== null && m !== userMuted) { lastEnforce = Date.now(); userMuted ? call('mute') : call('unMute'); }
+      }
+      // Equal-power curves: two decks crossing keep a constant loudness.
+      const stepRamp = () => {
+        if (ramp) {
+          const p = ramp.ms > 0 ? Math.min(1, (performance.now() - ramp.t0) / ramp.ms) : 1;
+          const shape = ramp.to >= ramp.from ? Math.sin(p * Math.PI / 2) : 1 - Math.cos(p * Math.PI / 2);
+          gain = ramp.from + (ramp.to - ramp.from) * shape;
+          if (p >= 1) { gain = ramp.to; ramp = null; }
+          enforce();
         }
-        if (fadeLevel === 1 && fadeTarget === 1) { clearInterval(fadeTimer); fadeTimer = null; }
+        if (!ramp) {
+          clearInterval(rampTimer); rampTimer = null;
+          if (outgoing && gain === 0) { const v = video(); try { v && v.pause(); } catch (e) {} }
+        }
+      };
+      const fadeTo = (to, seconds) => {
+        to = Math.max(0, Math.min(1, +to || 0));
+        const ms = Math.max(0, (+seconds || 0) * 1000);
+        if (!ramp && Math.abs(gain - to) < 0.001) { gain = to; enforce(); return; }
+        ramp = { from: gain, to, t0: performance.now(), ms };
+        if (!rampTimer) rampTimer = setInterval(stepRamp, 30);
+        stepRamp();
       };
       window.__encore = {
         snapshot,
@@ -476,11 +561,67 @@ enum Scripts {
           if (params.get('list')) { call('previousVideo'); return 'playlist'; }
           return 'history';
         },
-        setVolume(vol) { call('setVolume', Math.max(0, Math.min(100, vol))); if (vol > 0) call('unMute'); pushState(true); },
-        setMuted(m) { m ? call('mute') : call('unMute'); pushState(true); },
-        // Crossfade / sleep fades: a gain on top of YouTube's own volume, eased
-        // smoothly towards the target, so the volume setting itself never moves.
-        setFade(f) { fadeTarget = Math.max(0, Math.min(1, +f || 0)); if (!fadeTimer) fadeTimer = setInterval(stepFade, 40); },
+        setVolume(vol) {
+          userVol = Math.max(0, Math.min(100, +vol || 0));
+          if (userVol > 0) userMuted = false;
+          enforce(); pushState(true);
+        },
+        setMuted(m) { userMuted = !!m; if (userVol === null) userVol = call('getVolume') ?? 100; enforce(); pushState(true); },
+        // Native hands over its volume when the page loads; it is enforced as
+        // soon as YouTube's player exists (before then there's nothing to set).
+        setUserVolume(vol, m) { userVol = Math.max(0, Math.min(100, +vol || 0)); userMuted = !!m; enforce(); },
+        // Fades (crossfade, sleep timer): a gain on top of the volume, so the
+        // volume itself never moves. Seconds 0 jumps.
+        fadeTo(to, seconds) { fadeTo(to, seconds); },
+        setFade(f) { fadeTo(f, 0.25); },
+        // The next track: the playlist's next item, or YouTube's autoplay pick
+        // when autoplay is on. Empty when playback would stop here.
+        nextURL() {
+          const v = video();
+          if (v && v.loop) return '';          // looping this one
+          const params = new URLSearchParams(location.search);
+          const list = params.get('list');
+          const a = document.querySelector('a.ytp-next-button');
+          const href = a && a.getAttribute('href');
+          if (list) {
+            try {
+              if (href && href.indexOf('list=') !== -1) return new URL(href, location.href).href;
+              const ids = call('getPlaylist'), idx = call('getPlaylistIndex');
+              if (ids && ids.length && typeof idx === 'number' && idx >= 0 && idx + 1 < ids.length)
+                return `https://www.youtube.com/watch?v=${ids[idx + 1]}&list=${encodeURIComponent(list)}&index=${idx + 2}`;
+            } catch (e) {}
+            return '';
+          }
+          const toggle = document.querySelector('.ytp-autonav-toggle-button');
+          if (toggle && toggle.getAttribute('aria-checked') === 'false') return '';
+          try { return href ? new URL(href, location.href).href : ''; } catch (e) { return ''; }
+        },
+        // DJ mix. The incoming deck starts silent at the music and rises while
+        // the outgoing deck falls, both on equal-power curves.
+        mixIn(seconds, startAt) {
+          holdAutoplay = false; outgoing = false;
+          ramp = null; gain = 0; enforce();
+          const v = video();
+          const t = Math.max(0, +startAt || 0);
+          if (v && Math.abs((v.currentTime || 0) - t) > 0.75) { if (call('seekTo', t, true) === undefined) v.currentTime = t; }
+          // The rise starts when sound does (it may buffer for a moment) and
+          // still lands with the outgoing deck's fall.
+          const t0 = Date.now(), total = Math.max(0.5, +seconds || 0);
+          let started = false;
+          const rise = () => { if (started) return; started = true; fadeTo(1, Math.max(0.5, total - (Date.now() - t0) / 1000)); };
+          if (v && !v.paused && v.readyState >= 3) rise();
+          else {
+            const onPlaying = () => { (video() || v) && (video() || v).removeEventListener('playing', onPlaying); rise(); };
+            if (v) v.addEventListener('playing', onPlaying);
+            setTimeout(rise, total * 1000 * 0.6);
+          }
+          if (call('playVideo') === undefined && v) v.play();
+          pushState(true);
+        },
+        mixOut(seconds) { outgoing = true; fadeTo(0, seconds); },
+        // Silent, held standby (in case the page was already loaded).
+        prepareStandby(vol, m) { userVol = Math.max(0, Math.min(100, +vol || 0)); userMuted = !!m; ramp = null; gain = 0; enforce(); },
+        stop() { outgoing = true; const v = video(); try { v && v.pause(); } catch (e) {} call('pauseVideo'); },
         setRate(r) { const v = video(); if (call('setPlaybackRate', r) === undefined && v) v.playbackRate = r; },
         setQuality(q) { settings.quality = q; applyQuality(); scheduleQuality(); },
         setCinema(on) { settings.cinema = !!on; applyCinema(); },

@@ -48,7 +48,15 @@ final class PlayerEngine: NSObject {
 
     // MARK: Collaborators
 
-    let webView: WKWebView
+    /// The deck that is playing (and on screen). Two decks let the next track
+    /// load silently in the background and be mixed in like a DJ would.
+    var webView: WKWebView { activeDeck == 0 ? deckA : deckB }
+    private(set) var activeDeck = 0
+    private let deckA: WKWebView
+    private let deckB: WKWebView
+    /// The deck that isn't playing: preloads the next track.
+    private var standbyView: WKWebView { activeDeck == 0 ? deckB : deckA }
+
     @ObservationIgnored var onBrowseRequest: (@MainActor (URL) -> Void)?
     @ObservationIgnored var onStateChange: (@MainActor () -> Void)?
     /// Called when the number of on-screen visualisers changes between zero and non-zero.
@@ -58,24 +66,65 @@ final class PlayerEngine: NSObject {
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
     @ObservationIgnored private var lastSaved = Date.distantPast
     @ObservationIgnored private var visualizerDemand = 0
-    private let proxy: ScriptMessageProxy
+    private let proxies: [ScriptMessageProxy]
+
+    // MARK: Mixing state
+
+    /// The track the standby deck is preparing, and whether it's ready to mix in.
+    @ObservationIgnored private(set) var standbyId = ""
+    @ObservationIgnored private var standbyURL: URL?
+    @ObservationIgnored private var standbyLoadedAt = Date.distantPast
+    @ObservationIgnored private(set) var standbyReady = false
+    /// The standby couldn't be used for this transition (an ad, an error).
+    @ObservationIgnored private(set) var standbyFailed = false
+    /// The deck fading out during a mix.
+    @ObservationIgnored private var outgoing: WKWebView?
+    @ObservationIgnored private var retireTask: Task<Void, Never>?
+    @ObservationIgnored private var incomingStarted = false
+    /// The video that arrived through the last mix (so extras leave its fade alone).
+    @ObservationIgnored private(set) var mixedInVideoId = ""
+    /// Tracks left behind by mixes, for Previous (each deck has its own history).
+    @ObservationIgnored private var mixHistory: [URL] = []
+    var isMixing: Bool { outgoing != nil }
+    /// True once for the video that arrived through the last mix.
+    func takeMixedIn(_ id: String) -> Bool {
+        guard !id.isEmpty, id == mixedInVideoId else { return false }
+        mixedInVideoId = ""
+        return true
+    }
 
     init(settings: AppSettings) {
         self.settings = settings
-        let proxy = ScriptMessageProxy()
-        self.proxy = proxy
-        let config = WebKitFactory.makeConfiguration(
-            scripts: [Scripts.visibilitySpoof, Scripts.baseStyle, PlayerEngine.initialSettingsScript(settings), Scripts.player],
-            handler: proxy,
-            backgroundPlayback: true
-        )
-        webView = WebKitFactory.makeWebView(configuration: config)
+        var proxies: [ScriptMessageProxy] = []
+        func makeDeck() -> WKWebView {
+            let proxy = ScriptMessageProxy()
+            proxies.append(proxy)
+            let config = WebKitFactory.makeConfiguration(
+                scripts: [Scripts.visibilitySpoof, Scripts.baseStyle, PlayerEngine.initialSettingsScript(settings), Scripts.player],
+                handler: proxy,
+                backgroundPlayback: true
+            )
+            let view = WebKitFactory.makeWebView(configuration: config)
+            // A stray two-finger swipe or pinch over the video must never
+            // navigate away from (and stop) what's playing.
+            view.allowsBackForwardNavigationGestures = false
+            view.allowsMagnification = false
+            return view
+        }
+        deckA = makeDeck()
+        deckB = makeDeck()
+        self.proxies = proxies
         super.init()
-        proxy.onMessage = { [weak self] body in self?.receive(body) }
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
+        for (proxy, deck) in zip(proxies, [deckA, deckB]) {
+            proxy.onMessage = { [weak self, weak deck] body in
+                guard let self, let deck else { return }
+                self.receive(body, from: deck)
+            }
+            deck.navigationDelegate = self
+            deck.uiDelegate = self
+            WebViewParking.shared.park(deck)
+        }
         volume = settings.lastVolume
-        WebViewParking.shared.park(webView)
     }
 
     private static func initialSettingsScript(_ s: AppSettings) -> String {
@@ -100,6 +149,8 @@ final class PlayerEngine: NSObject {
             components.fragment = "encore-hold"
             target = components.url ?? normalized
         }
+        cancelStandby()
+        retireOutgoing()
         currentURL = normalized
         if videoId.isEmpty, let id = Self.videoId(from: normalized) {
             // Optimistic metadata so the UI reacts instantly.
@@ -165,19 +216,49 @@ final class PlayerEngine: NSObject {
     // MARK: Transport
 
     func play() { run("window.__encore && window.__encore.play()") }
-    func pause() { run("window.__encore && window.__encore.pause()") }
+    func pause() {
+        // Pausing mid-mix: the outgoing track stops too and the new one is at full volume.
+        if isMixing { finishMix() }
+        run("window.__encore && window.__encore.pause()")
+    }
     func togglePlayPause() { isPlaying ? pause() : play() }
 
-    func next() { run("window.__encore && window.__encore.next()") }
+    func next() {
+        if isMixing { finishMix() }
+        // The next track is already loaded: a quick mix instead of a hard cut.
+        if standbyReady, settings.crossfade > 0, isPlaying, !isAd {
+            beginMix(over: min(2.0, settings.crossfade), startAt: 0)
+            return
+        }
+        run("window.__encore && window.__encore.next()")
+    }
 
     func previous() {
+        if isMixing { finishMix() }
         webView.evaluateJavaScript("window.__encore ? window.__encore.previous() : 'history'") { [weak self] result, _ in
             guard let self else { return }
             if (result as? String) == "history" {
-                if self.webView.canGoBack { self.webView.goBack() } else { self.seek(to: 0) }
+                if let item = self.backItem { self.webView.go(to: item) }
+                else if let url = self.mixHistory.popLast() { self.load(url) }
+                else { self.seek(to: 0) }
             }
         }
     }
+
+    /// The nearest earlier page in this deck that is a video (skips the blank
+    /// pages a deck shows between mixes).
+    private var backItem: WKBackForwardListItem? {
+        webView.backForwardList.backList.last { PlayerEngine.isPlayable($0.url) }
+    }
+    private var forwardItem: WKBackForwardListItem? {
+        webView.backForwardList.forwardList.first { PlayerEngine.isPlayable($0.url) }
+    }
+    var canGoBack: Bool { backItem != nil || !mixHistory.isEmpty }
+    var canGoForward: Bool { forwardItem != nil }
+    func goBack() {
+        if let item = backItem { webView.go(to: item) } else if let url = mixHistory.popLast() { load(url) }
+    }
+    func goForward() { if let item = forwardItem { webView.go(to: item) } }
 
     func seek(to seconds: Double) {
         guard !isAd else { return }
@@ -192,22 +273,26 @@ final class PlayerEngine: NSObject {
         volume = max(0, min(100, value))
         if volume > 0 { isMuted = false }
         settings.lastVolume = volume
-        run("window.__encore && window.__encore.setVolume(\(Int(volume)))")
+        run("window.__encore && window.__encore.setVolume(\(volume))")
+        // The other deck follows (keeping its own fade).
+        run("window.__encore && window.__encore.setUserVolume(\(volume), \(isMuted))", on: standbyView)
     }
 
-    /// A fade on top of the volume (0...1) for crossfades and the sleep timer;
-    /// the page eases towards it, and the volume setting itself is untouched.
-    func setFade(_ value: Double) {
+    /// A fade on top of the volume (0...1) for crossfades and the sleep timer.
+    /// The page ramps there over `seconds` on an equal-power curve; the volume
+    /// setting itself never moves.
+    func fade(to value: Double, over seconds: Double) {
         let v = max(0, min(1, value))
-        guard abs(v - fadeLevel) > 0.005 || (v == 1 && fadeLevel != 1) || (v == 0 && fadeLevel != 0) else { return }
         fadeLevel = v
-        run("window.__encore && window.__encore.setFade(\(v))")
+        run("window.__encore && window.__encore.fadeTo(\(v), \(max(0, seconds)))")
     }
+    /// The gain the active deck is at, or heading for.
     @ObservationIgnored private(set) var fadeLevel: Double = 1
 
     func toggleMute() {
         isMuted.toggle()
         run("window.__encore && window.__encore.setMuted(\(isMuted))")
+        run("window.__encore && window.__encore.setUserVolume(\(volume), \(isMuted))", on: standbyView)
     }
 
     func setRate(_ value: Double) { run("window.__encore && window.__encore.setRate(\(value))") }
@@ -254,15 +339,151 @@ final class PlayerEngine: NSObject {
         }
     }
 
+    // MARK: DJ mix
+
+    /// Asks the playing page for the next track and loads it, silent and held,
+    /// on the standby deck. Calls back with the next video's ID (nil when
+    /// playback would simply stop after this track).
+    func prepareNext(_ done: @escaping @MainActor (String?) -> Void) {
+        guard !isMixing else { done(nil); return }
+        webView.evaluateJavaScript("window.__encore ? window.__encore.nextURL() : ''") { [weak self] result, _ in
+            guard let self else { return }
+            guard let string = result as? String, !string.isEmpty, let raw = URL(string: string),
+                  let url = Self.normalize(raw), let id = Self.videoId(from: url), id != self.videoId,
+                  var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                done(nil); return
+            }
+            if id == self.standbyId { done(id); return }   // already loading, ready or ruled out
+            self.resetStandby()
+            self.standbyId = id
+            self.standbyURL = url
+            self.standbyLoadedAt = Date()
+            c.fragment = "encore-standby"
+            self.standbyView.load(URLRequest(url: c.url ?? url))
+            done(id)
+        }
+    }
+
+    private func receiveStandby(type: String, body: [String: Any]) {
+        guard !standbyId.isEmpty else { return }
+        switch type {
+        case "ready":
+            syncSettings(standbyView)
+            run("window.__encore && window.__encore.prepareStandby(\(volume), \(isMuted))", on: standbyView)
+        case "state":
+            let error = body["error"] as? String ?? ""
+            if !error.isEmpty || body["isAd"] as? Bool == true {
+                // An ad or a playability problem can't be mixed in: let this
+                // transition happen the ordinary way.
+                standbyFailed = true
+                standbyReady = false
+                standbyView.load(URLRequest(url: URL(string: "about:blank")!))
+                return
+            }
+            let id = body["videoId"] as? String ?? ""
+            let duration = (body["duration"] as? NSNumber)?.doubleValue ?? 0
+            // Buffered, or at least known to the player for a few seconds (a
+            // held video may not buffer until it plays; the rise waits for sound).
+            let settled = Date().timeIntervalSince(standbyLoadedAt) > 5
+            if id == standbyId, duration > 0, body["loaded"] as? Bool == true || settled { standbyReady = true }
+        default:
+            break
+        }
+    }
+
+    /// Starts the next track on the standby deck and crosses over to it: the
+    /// new track rises while this one falls, over `seconds`.
+    func beginMix(over seconds: Double, startAt: Double) {
+        guard standbyReady, !isMixing else { return }
+        let fromDeck = webView
+        let toDeck = standbyView
+        if let currentURL { mixHistory.append(currentURL); if mixHistory.count > 30 { mixHistory.removeFirst() } }
+        outgoing = fromDeck
+        incomingStarted = false
+        mixedInVideoId = standbyId
+        let incomingURL = standbyURL
+        standbyReady = false
+        standbyFailed = false
+        standbyId = ""
+        standbyURL = nil
+        let s = max(0.5, seconds)
+        run("window.__encore && window.__encore.mixOut(\(s))", on: fromDeck)
+        run("window.__encore && window.__encore.mixIn(\(s), \(max(0, startAt)))", on: toDeck)
+        // The new deck becomes the player (and moves on screen). Switch the
+        // track now, so nothing per-video (SponsorBlock, resume) acts on the
+        // new deck with the old track's data.
+        activeDeck = activeDeck == 0 ? 1 : 0
+        fadeLevel = 1
+        if let incomingURL { currentURL = incomingURL }
+        videoId = mixedInVideoId
+        title = ""; author = ""; duration = 0; playerError = nil
+        anchorTime = max(0, startAt)
+        anchorDate = Date()
+        loadArtwork(for: mixedInVideoId)
+        onStateChange?()
+        retireTask?.cancel()
+        retireTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(s + 0.4))
+            guard !Task.isCancelled else { return }
+            self?.retireOutgoing()
+        }
+    }
+
+    /// Ends a mix now: the outgoing track stops, the new one is at full volume.
+    func finishMix() {
+        guard isMixing else { return }
+        retireOutgoing()
+        fade(to: 1, over: 0.3)
+    }
+
+    private func retireOutgoing() {
+        retireTask?.cancel()
+        retireTask = nil
+        guard let deck = outgoing else { return }
+        outgoing = nil
+        incomingStarted = false
+        run("window.__encore && window.__encore.stop()", on: deck)
+        // A blank page releases the stream and its Now Playing entry.
+        deck.load(URLRequest(url: URL(string: "about:blank")!))
+    }
+
+    /// Drops whatever the standby deck was preparing.
+    func cancelStandby() {
+        guard !standbyId.isEmpty || standbyReady else { return }
+        resetStandby()
+        standbyView.load(URLRequest(url: URL(string: "about:blank")!))
+    }
+
+    private func resetStandby() {
+        standbyId = ""
+        standbyURL = nil
+        standbyReady = false
+        standbyFailed = false
+    }
+
     // MARK: Settings sync
 
-    func applyQuality() { run("window.__encore && window.__encore.setQuality('\(settings.effectiveQuality.rawValue)')") }
-    func applyCinema() { run("window.__encore && window.__encore.setCinema(\(settings.cinemaLayout))") }
+    func applyQuality() { forEachDeck { self.run("window.__encore && window.__encore.setQuality('\(self.settings.effectiveQuality.rawValue)')", on: $0) } }
+    func applyCinema() { forEachDeck { self.run("window.__encore && window.__encore.setCinema(\(self.settings.cinemaLayout))", on: $0) } }
     func applyAdSettings() {
+        forEachDeck {
+            self.run("""
+            window.__encore && (window.__encore.setAutoSkipAds(\(self.settings.autoSkipAds)),
+                                window.__encore.setDismissStillWatching(\(self.settings.dismissStillWatching)))
+            """, on: $0)
+        }
+    }
+
+    private func forEachDeck(_ body: (WKWebView) -> Void) { body(deckA); body(deckB) }
+
+    /// A freshly loaded page only knows the settings from launch; bring it up to date.
+    private func syncSettings(_ deck: WKWebView) {
         run("""
-        window.__encore && (window.__encore.setAutoSkipAds(\(settings.autoSkipAds)),
+        window.__encore && (window.__encore.setQuality('\(settings.effectiveQuality.rawValue)'),
+                            window.__encore.setCinema(\(settings.cinemaLayout)),
+                            window.__encore.setAutoSkipAds(\(settings.autoSkipAds)),
                             window.__encore.setDismissStillWatching(\(settings.dismissStillWatching)))
-        """)
+        """, on: deck)
     }
 
     /// Reference-counted: each visible visualiser asks for spectrum frames.
@@ -279,30 +500,37 @@ final class PlayerEngine: NSObject {
 
     // MARK: Internals
 
-    private func run(_ js: String) {
-        webView.evaluateJavaScript(js, completionHandler: nil)
+    private func run(_ js: String, on deck: WKWebView? = nil) {
+        (deck ?? webView).evaluateJavaScript(js, completionHandler: nil)
     }
 
-    private func receive(_ body: [String: Any]) {
+    private func receive(_ body: [String: Any], from deck: WKWebView) {
         guard let type = body["type"] as? String else { return }
+        // Media keys reach whichever page macOS thinks is playing.
+        if type == "remote", let name = body["command"] as? String {
+            if name == "seekTo", let time = body["time"] as? Double {
+                handleRemote(.seek(time))
+            } else if let command = RemoteCommand(name: name) {
+                handleRemote(command)
+            }
+            return
+        }
+        guard deck === webView else {
+            if deck === standbyView, outgoing !== deck { receiveStandby(type: type, body: body) }
+            return
+        }
         switch type {
         case "state":
             apply(state: body)
-        case "remote":
-            if let name = body["command"] as? String {
-                if name == "seekTo", let time = body["time"] as? Double {
-                    handleRemote(.seek(time))
-                } else if let command = RemoteCommand(name: name) {
-                    handleRemote(command)
-                }
-            }
         case "browse":
             if let s = body["url"] as? String, let url = URL(string: s) { onBrowseRequest?(url) }
         case "ready":
             syncVisualizer()
-            if settings.lastVolume < 100 { setVolume(settings.lastVolume) }
-        case "vizStatus":
-            break
+            syncSettings(deck)
+            // Always hand the page Encore's volume: YouTube remembers its own,
+            // which may be stale. The page applies it once the player exists.
+            run("window.__encore && window.__encore.setUserVolume(\(volume), \(isMuted))", on: deck)
+            fadeLevel = 1
         default:
             break
         }
@@ -334,10 +562,18 @@ final class PlayerEngine: NSObject {
         if newRate != rate { rate = newRate }
         let newDuration = (s["duration"] as? NSNumber)?.doubleValue ?? 0
         if abs(newDuration - duration) > 0.5 { duration = newDuration.isFinite ? newDuration : 0 }
-        let newVolume = (s["volume"] as? NSNumber)?.doubleValue ?? volume
-        if abs(newVolume - volume) >= 1 { volume = newVolume }
-        let muted = s["muted"] as? Bool ?? false
-        if muted != isMuted { isMuted = muted }
+        // Only mirror the volume once the page has Encore's (before that it
+        // reports YouTube's remembered value). A change then came from
+        // YouTube's own slider or keys, so it becomes the saved volume.
+        if s["volumeKnown"] as? Bool == true {
+            let newVolume = (s["volume"] as? NSNumber)?.doubleValue ?? volume
+            if abs(newVolume - volume) >= 1 { volume = newVolume; settings.lastVolume = newVolume }
+            let muted = s["muted"] as? Bool ?? false
+            if muted != isMuted { isMuted = muted }
+        }
+        if isMixing {
+            if playing { incomingStarted = true } else if incomingStarted { finishMix() }
+        }
         let list = s["playlistId"] as? String ?? ""
         if list != playlistId { playlistId = list }
         if let u = s["url"] as? String, let url = URL(string: u), url != currentURL, PlayerEngine.isPlayable(url) {
@@ -432,6 +668,10 @@ extension PlayerEngine: WKNavigationDelegate, WKUIDelegate {
         if navigationAction.targetFrame?.isMainFrame == false || url.scheme == "about" || url.scheme == "blob" {
             return .allow
         }
+        if webView !== self.webView {
+            // The standby / outgoing deck only ever shows videos, silently.
+            return PlayerEngine.isPlayable(url) || url.host?.hasSuffix("google.com") == true ? .allow : .cancel
+        }
         if PlayerEngine.isPlayable(url) || url.host?.hasSuffix("google.com") == true {
             return .allow
         }
@@ -453,12 +693,22 @@ extension PlayerEngine: WKNavigationDelegate, WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = navigationAction.request.url { NSWorkspace.shared.open(url) }
+        if webView === self.webView, let url = navigationAction.request.url { NSWorkspace.shared.open(url) }
         return nil
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        // WebKit crashed or was jettisoned: bring the last video back, paused.
-        if let currentURL { load(currentURL, holdAutoplay: true) }
+    func webViewWebContentProcessDidTerminate(_ deck: WKWebView) {
+        if deck === outgoing { outgoing = nil; return }
+        guard deck === webView else { resetStandby(); return }
+        // WebKit crashed or was jettisoned: bring the video back where it was,
+        // still playing if it was playing.
+        guard let currentURL, var c = URLComponents(url: currentURL, resolvingAgainstBaseURL: false) else { return }
+        let resume = isPlaying
+        let t = Int(position())
+        var items = (c.queryItems ?? []).filter { $0.name != "t" }
+        if t > 3, !isLive { items.append(URLQueryItem(name: "t", value: "\(t)s")) }
+        c.queryItems = items
+        c.fragment = nil
+        load(c.url ?? currentURL, holdAutoplay: !resume)
     }
 }

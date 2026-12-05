@@ -62,10 +62,19 @@ final class PlaybackExtras {
     @ObservationIgnored private var fading = false
     @ObservationIgnored private var lastNotifiedId = ""
     @ObservationIgnored private var loadTask: Task<Void, Never>?
-    // Crossfade: fading out the end of a video, then in the start of the next.
-    @ObservationIgnored private var fadingOut = false
-    @ObservationIgnored private var fadeInFrom: Date?
-    @ObservationIgnored private var endedAt: Date?
+    // DJ mix: the next track is prepared on the player's standby deck shortly
+    // before the end, then mixed in. Without a standby (an ad, an error) the
+    // end fades out and the next video fades in on the same deck instead.
+    @ObservationIgnored private var preparedFor = ""
+    @ObservationIgnored private var hasNext: Bool?
+    @ObservationIgnored private var nextIntroEnd: Double = 0
+    @ObservationIgnored private var fallbackFading = false
+    @ObservationIgnored private var fallbackFadeIn = false
+    @ObservationIgnored private var pausedInFadeSince: Date?
+    /// Where the music ends: SponsorBlock's non-music outro, if any, else the end.
+    @ObservationIgnored private var musicEnd: Double?
+    @ObservationIgnored private var skipResumeFor = ""
+    @ObservationIgnored private var outroSkippedFor = ""
 
     init(player: PlayerEngine, settings: AppSettings) {
         self.player = player
@@ -91,17 +100,24 @@ final class PlaybackExtras {
             sleep = .off
             toast?("Sleep timer: paused", "moon.zzz.fill", nil, nil)
         }
-        // Crossfade: the next video starts silent and fades in if the last one faded out.
-        if fadingOut, settings.crossfade > 0 {
-            player.setFade(0)
-            fadeInFrom = Date()
-        } else {
-            fadeInFrom = nil
-            player.setFade(1)
+        let mixedIn = player.takeMixedIn(currentId)
+        if mixedIn {
+            // Arrived through a DJ mix: the deck is already rising on its own curve.
+        } else if fallbackFading, settings.crossfade > 0 {
+            // The last track faded out on this deck: fade this one in.
+            player.fade(to: 1, over: settings.crossfade)
+        } else if player.fadeLevel != 1 {
+            player.fade(to: 1, over: 0.3)
         }
-        fadingOut = false
-        endedAt = nil
+        if !mixedIn { player.cancelStandby() }   // it was preparing for a track that's gone
+        fallbackFading = false
+        pausedInFadeSince = nil
+        preparedFor = ""
+        hasNext = nil
+        nextIntroEnd = 0
+        musicEnd = nil
         let id = currentId
+        if mixedIn { skipResumeFor = id }
         loadTask = Task { [weak self] in
             await self?.loadDetails(for: id)
         }
@@ -126,30 +142,7 @@ final class PlaybackExtras {
         if settings.resumeLongVideos, player.duration > 600, !player.isLive, !player.isAd {
             ResumeStore.shared.record(id: player.videoId, position: t, duration: player.duration)
         }
-        // Crossfade
-        let xf = settings.crossfade
-        if !fading {
-            if let from = fadeInFrom {
-                let k = player.isAd ? 1 : min(1, Date().timeIntervalSince(from) / max(1, xf))
-                player.setFade(k * k * (3 - 2 * k))
-                if k >= 1 { fadeInFrom = nil }
-            } else if xf > 0, player.duration > xf * 3, !player.isLive, !player.isAd {
-                let left = player.duration - t
-                if left <= xf {
-                    let k = max(0, left / xf)
-                    player.setFade(k * k * (3 - 2 * k))
-                    fadingOut = true
-                    // Paused at the end (autoplay off): bring the volume back.
-                    if !player.isPlaying, left < 1.5 {
-                        if endedAt == nil { endedAt = Date() }
-                        if let e = endedAt, Date().timeIntervalSince(e) > 3 { player.setFade(1); fadingOut = false }
-                    }
-                } else if fadingOut {
-                    fadingOut = false            // seeked back out of the fade
-                    player.setFade(1)
-                }
-            }
-        }
+        mixTick(t)
         // Sleep timer
         switch sleep {
         case .off:
@@ -161,6 +154,65 @@ final class PlaybackExtras {
             if player.duration > 0, !player.isLive, player.duration - t <= 6, !fading, player.isPlaying {
                 fadeOutAndPause(over: max(1, player.duration - t - 0.4))
             }
+        }
+    }
+
+    // MARK: DJ mix
+
+    private func mixTick(_ t: Double) {
+        let xf = settings.crossfade
+        // Paused in the middle of a fade: bring the volume back, it re-arms on play.
+        if fallbackFading, !player.isPlaying {
+            if pausedInFadeSince == nil { pausedInFadeSince = Date() }
+            if let p = pausedInFadeSince, Date().timeIntervalSince(p) > 1 {
+                fallbackFading = false
+                player.fade(to: 1, over: 0.3)
+            }
+            return
+        }
+        pausedInFadeSince = nil
+        var sleepingAtEnd = false
+        if case .endOfVideo = sleep { sleepingAtEnd = true }
+        guard xf > 0, !fading, !sleepingAtEnd, !player.isLive, !player.isAd, !player.isMixing,
+              player.duration > xf * 3 + 10 else {
+            if sleepingAtEnd { player.cancelStandby() }
+            return
+        }
+        let end = min(player.duration, musicEnd ?? player.duration)
+        let left = end - t
+
+        // ~25 s before the end: load the next track silently on the standby deck.
+        if player.isPlaying, left <= xf + 25, left > 0.5, preparedFor != currentId {
+            preparedFor = currentId
+            let id = currentId
+            player.prepareNext { [weak self] nextId in
+                guard let self, id == self.currentId else { return }
+                self.hasNext = nextId != nil
+                guard let nextId, self.settings.sponsorBlock else { return }
+                // Start the next track where its music starts.
+                Task { [weak self] in
+                    let segs = await Self.fetchSegments(id: nextId, categories: ["music_offtopic", "intro"])
+                    guard let self, id == self.currentId else { return }
+                    if let s = segs.first(where: { $0.start < 1.5 && $0.end < 90 }) { self.nextIntroEnd = s.end }
+                }
+            }
+        }
+
+        if left <= xf, left > 0.3, player.isPlaying, !fallbackFading {
+            if player.standbyReady {
+                player.beginMix(over: left, startAt: nextIntroEnd)
+            } else if hasNext == true && (player.standbyFailed || left < xf * 0.6) {
+                // No standby to mix in: fade out here, the next fades in.
+                fallbackFading = true
+                player.fade(to: 0, over: left)
+            }
+        } else if fallbackFading, left > xf + 1 {
+            fallbackFading = false              // seeked back out of the fade
+            player.fade(to: 1, over: 0.4)
+        } else if fallbackFading, left <= 0.3, end < player.duration - 2, outroSkippedFor != currentId {
+            // Faded out where the music stops: skip the silent outro.
+            outroSkippedFor = currentId
+            player.next()
         }
     }
 
@@ -178,13 +230,11 @@ final class PlaybackExtras {
 
     private func fadeOutAndPause(over seconds: Double) {
         fading = true
-        let steps = 24
+        player.cancelStandby()
+        player.finishMix()
+        player.fade(to: 0, over: seconds)
         Task { [weak self] in
-            for i in 1...steps {
-                try? await Task.sleep(for: .seconds(seconds / Double(steps)))
-                guard let self, self.sleep != .off else { break }
-                self.player.setFade(1 - Double(i) / Double(steps))
-            }
+            try? await Task.sleep(for: .seconds(seconds))
             guard let self else { return }
             if self.sleep != .off {
                 self.player.pause()
@@ -192,7 +242,7 @@ final class PlaybackExtras {
                 self.toast?("Sleep timer: paused", "moon.zzz.fill", nil, nil)
             }
             try? await Task.sleep(for: .seconds(0.8))
-            self.player.setFade(1)
+            self.player.fade(to: 1, over: 0.3)
             self.fading = false
         }
     }
@@ -212,10 +262,18 @@ final class PlaybackExtras {
             try? await Task.sleep(for: .seconds(attempt < 2 ? 1 : 2))
         }
         if settings.sponsorBlock {
-            let found = await Self.fetchSegments(id: id, categories: settings.sponsorCategories)
-            if id == currentId { segments = found }
+            let chosen = settings.sponsorCategories
+            let all = Array(Set(chosen + ["music_offtopic", "outro"]))
+            let found = await Self.fetchSegments(id: id, categories: all)
+            guard id == currentId else { return }
+            segments = found.filter { chosen.contains($0.category) }
+            // A non-music stretch running to the end: the mix lands where the music stops.
+            let d = player.duration
+            if d > 0, let outro = found.first(where: { ["music_offtopic", "outro"].contains($0.category) && $0.end >= d - 3 && $0.start > d * 0.5 }) {
+                musicEnd = outro.start
+            }
         }
-        if settings.resumeLongVideos, let saved = ResumeStore.shared.position(for: id) {
+        if settings.resumeLongVideos, skipResumeFor != id, let saved = ResumeStore.shared.position(for: id) {
             // Wait for the player to report the new video's duration, then jump.
             for _ in 0..<20 {
                 if id != currentId { return }
@@ -272,7 +330,7 @@ final class PlaybackExtras {
 
     // SponsorBlock's privacy-preserving lookup: only the first four characters
     // of the video ID's SHA-256 leave the Mac.
-    private static func fetchSegments(id: String, categories: [String]) async -> [Segment] {
+    static func fetchSegments(id: String, categories: [String]) async -> [Segment] {
         guard !categories.isEmpty else { return [] }
         let hash = SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
         let prefix = String(hash.prefix(4))

@@ -78,8 +78,8 @@ struct MainView: View {
     }
 
     private var browsing: Bool { model.destination != .nowPlaying }
-    private var canGoBack: Bool { browsing ? model.browser.canGoBack : model.player.webView.canGoBack }
-    private var canGoForward: Bool { browsing ? model.browser.canGoForward : model.player.webView.canGoForward }
+    private var canGoBack: Bool { browsing ? model.browser.canGoBack : model.player.canGoBack }
+    private var canGoForward: Bool { browsing ? model.browser.canGoForward : model.player.canGoForward }
     private func goBack() { model.goBack() }
     private func goForward() { model.goForward() }
 }

@@ -72,12 +72,15 @@ private struct PlaybackSettings: View {
                 Text("15 seconds").tag(15.0)
                 Text("30 seconds").tag(30.0)
             }
-            Picker("Crossfade between videos", selection: $settings.crossfade) {
+            Picker("Mix into the next track", selection: $settings.crossfade) {
                 Text("Off").tag(0.0)
                 Text("3 seconds").tag(3.0)
                 Text("6 seconds").tag(6.0)
-                Text("10 seconds").tag(10.0)
+                Text("8 seconds").tag(8.0)
+                Text("12 seconds").tag(12.0)
             }
+            Text("Like a DJ: the next track loads silently in the background and comes in while this one goes out. With SponsorBlock on, the mix lands where the music ends and the next track starts where its music starts.")
+                .font(.callout).foregroundStyle(.secondary)
             Toggle("Resume long videos where you left off", isOn: $settings.resumeLongVideos)
             Toggle("Show a notification when the track changes in the background", isOn: $settings.notifyTrackChanges)
             Section {

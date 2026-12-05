@@ -16,6 +16,9 @@ struct WebViewHost: NSViewRepresentable {
 
     func updateNSView(_ container: WebViewContainer, context: Context) {
         if container.webView !== webView {
+            // The player swapped decks: release the old one (it gets parked,
+            // where it can finish fading out) and show the new one.
+            if let old = container.webView { WebViewParking.shared.unregister(container, for: old) }
             container.webView = webView
             WebViewParking.shared.register(container, for: webView)
         }

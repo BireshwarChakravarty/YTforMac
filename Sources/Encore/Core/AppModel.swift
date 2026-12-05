@@ -157,8 +157,8 @@ final class AppModel {
     // MARK: Web navigation (acts on whichever page is showing)
 
     private var browsing: Bool { destination != .nowPlaying }
-    func goBack() { if browsing { browser.goBack() } else { player.webView.goBack() } }
-    func goForward() { if browsing { browser.goForward() } else { player.webView.goForward() } }
+    func goBack() { if browsing { browser.goBack() } else { player.goBack() } }
+    func goForward() { if browsing { browser.goForward() } else { player.goForward() } }
     func reload() { if browsing { browser.reload() } else { player.webView.reload() } }
 
     static func youtubeURL(in text: String) -> URL? {
