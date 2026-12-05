@@ -95,22 +95,23 @@ struct NowPlayingView: View {
                     .frame(maxWidth: 820)
                 // Transport centred under the scrubber, the secondary actions and
                 // volume at the right; side by side when the window is narrow.
-                ViewThatFits(in: .horizontal) {
-                    // An invisible copy of the actions on the left balances the
-                    // real ones, so the transport is exactly centred.
-                    HStack(spacing: 0) {
-                        actions.hidden().accessibilityHidden(true)
-                        Spacer(minLength: 16)
-                        TransportControls(size: .large, showSkips: true).fixedSize()
-                        Spacer(minLength: 16)
-                        actions
-                    }
-                    HStack(spacing: 16) {
-                        TransportControls(size: .large, showSkips: true)
-                        Spacer(minLength: 0)
-                        actions
+                GeometryReader { geo in
+                    if geo.size.width >= 790 {
+                        ZStack {
+                            TransportControls(size: .large, showSkips: true)
+                            HStack { Spacer(minLength: 0); actions }
+                        }
+                        .frame(width: geo.size.width, height: geo.size.height)
+                    } else {
+                        HStack(spacing: 16) {
+                            TransportControls(size: .large, showSkips: true)
+                            Spacer(minLength: 0)
+                            actions
+                        }
+                        .frame(width: geo.size.width, height: geo.size.height)
                     }
                 }
+                .frame(height: 68)
             }
         }
         .padding(.horizontal, 40)
