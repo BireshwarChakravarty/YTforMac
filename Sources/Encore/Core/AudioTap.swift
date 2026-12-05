@@ -109,7 +109,9 @@ final class AudioTap: @unchecked Sendable {
             if procID == nil { status = .waitingForAudio }
             return
         }
-        if procID != nil, Set(pids.map(\.pid)) == Set(tappedPIDs) { return }
+        // Rebuild only for a new sound source: rebuilding reconfigures audio
+        // devices, and a helper that went away simply contributes nothing.
+        if procID != nil, Set(pids.map(\.pid)).isSubset(of: Set(tappedPIDs)) { return }
         teardown()
         createTap(objects: pids.map(\.object), pids: pids.map(\.pid))
     }
