@@ -108,6 +108,8 @@ final class PlaybackExtras {
     @ObservationIgnored private var lastPeek = Date.distantPast
     @ObservationIgnored private var upNextTask: Task<Void, Never>?
     @ObservationIgnored private var silentSince: Date?
+    /// The next track from Encore's queue (title and artist are known; no lookup needed).
+    @ObservationIgnored var nextItemProvider: (@MainActor () -> YTItem?)?
 
     // MARK: Up next and the mix plan (for the UI)
 
@@ -183,17 +185,6 @@ final class PlaybackExtras {
         if mixedIn { skipResumeFor = id }
         loadTask = Task { [weak self] in
             await self?.loadDetails(for: id)
-        }
-        // YouTube moved on to a music video by itself (autoplay): in audio mode,
-        // switch to its album recording while it's just begun.
-        if !mixedIn, settings.mode == .audio, settings.preferAlbumVersions, player.playlistId.isEmpty {
-            Task { [weak self] in
-                guard let alt = await SongVersions.albumVersion(of: id), let self, id == self.currentId,
-                      !self.player.isAd, self.player.position() < 6,
-                      let url = URL(string: "https://www.youtube.com/watch?v=\(alt)") else { return }
-                self.player.load(url)
-                self.toast?("Playing the album version", "music.note", nil, nil)
-            }
         }
         notifyTrackChange()
     }
@@ -465,6 +456,17 @@ final class PlaybackExtras {
             return
         }
         guard upNext?.id != id else { return }
+        if let item = nextItemProvider?(), item.videoId == id {
+            upNext = UpNext(id: id, title: item.title, author: item.artistLine, image: nil)
+            upNextTask?.cancel()
+            upNextTask = Task { [weak self] in
+                let art: ArtworkResult?
+                if let url = item.thumbnail { art = await ArtworkLoader.shared.artwork(from: url, key: id) } else { art = await ArtworkLoader.shared.artwork(for: id) }
+                guard let self, !Task.isCancelled, self.upNext?.id == id else { return }
+                self.upNext?.image = art?.image
+            }
+            return
+        }
         upNext = UpNext(id: id, title: "", author: "", image: nil)
         upNextTask?.cancel()
         upNextTask = Task { [weak self] in

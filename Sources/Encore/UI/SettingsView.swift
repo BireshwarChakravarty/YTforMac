@@ -6,7 +6,6 @@ struct SettingsView: View {
             GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
             PlaybackSettings().tabItem { Label("Playback", systemImage: "play.circle") }
             VisualizerSettings().tabItem { Label("Visualisers", systemImage: "waveform") }
-            ConnectionSettings().tabItem { Label("Connections", systemImage: "link") }
             AccountSettings().tabItem { Label("YouTube", systemImage: "person.crop.circle") }
         }
         .frame(width: 520)
@@ -104,7 +103,6 @@ private struct PlaybackSettings: View {
             Toggle("Skip silence at the end of a track", isOn: $settings.skipEndSilence)
             Toggle("Keep the pitch when changing speed", isOn: $settings.keepPitch)
                 .onChange(of: settings.keepPitch) { _, _ in model.player.applyKeepPitch() }
-            Toggle("In audio mode, play the album version of a music video (YouTube Premium)", isOn: $settings.preferAlbumVersions)
             Toggle("Show a notification when the track changes in the background", isOn: $settings.notifyTrackChanges)
             Section {
                 Toggle("Skip segments with SponsorBlock", isOn: $settings.sponsorBlock)
@@ -168,80 +166,6 @@ private struct VisualizerSettings: View {
     }
 }
 
-private struct ConnectionSettings: View {
-    @Environment(AppModel.self) private var model
-    @State private var lbToken = ""
-    @State private var lfKey = ""
-    @State private var lfSecret = ""
-    @State private var busy = false
-
-    var body: some View {
-        @Bindable var settings = model.settings
-        let s = model.scrobbler
-        Form {
-            Section {
-                if s.listenBrainzConnected {
-                    LabeledContent("ListenBrainz", value: s.listenBrainzUser ?? "Connected")
-                    Button("Disconnect ListenBrainz") { s.disconnectListenBrainz() }
-                } else {
-                    SecureField("ListenBrainz user token", text: $lbToken)
-                    Button("Connect ListenBrainz") {
-                        busy = true
-                        Task { await s.connectListenBrainz(token: lbToken); busy = false; lbToken = "" }
-                    }
-                    .disabled(lbToken.isEmpty || busy)
-                }
-            } header: {
-                Text("ListenBrainz")
-            } footer: {
-                Text("Copy your user token from listenbrainz.org/settings. Tracks count once they've played half their length or four minutes.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-
-            Section {
-                if s.lastFMConnected {
-                    LabeledContent("Last.fm", value: s.lastFMUser ?? "Connected")
-                    Button("Disconnect Last.fm") { s.disconnectLastFM() }
-                } else if s.lastFMPendingToken != nil {
-                    Text("Allow Encore on the Last.fm page that opened, then:")
-                    Button("I\u{2019}ve Allowed Encore") { Task { await s.finishLastFM() } }
-                } else {
-                    TextField("API key", text: $lfKey)
-                    SecureField("Shared secret", text: $lfSecret)
-                    Button("Connect Last.fm\u{2026}") {
-                        busy = true
-                        Task { await s.beginLastFM(key: lfKey, secret: lfSecret); busy = false }
-                    }
-                    .disabled(lfKey.isEmpty || lfSecret.isEmpty || busy)
-                }
-            } header: {
-                Text("Last.fm")
-            } footer: {
-                Text("Last.fm needs an API account of your own: create one at last.fm/api/account/create, then paste its key and shared secret here. They're kept in your Keychain.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-
-            Section {
-                Toggle("Show what\u{2019}s playing on Discord", isOn: $settings.discordPresence)
-                    .onChange(of: settings.discordPresence) { _, _ in model.applyConnections() }
-                TextField("Discord application ID", text: $settings.discordClientId)
-                    .onSubmit { model.applyConnections() }
-                    .onChange(of: settings.discordClientId) { _, _ in model.applyConnections() }
-            } header: {
-                Text("Discord")
-            } footer: {
-                Text("Create an application at discord.com/developers/applications and paste its Application ID. Its name is what Discord shows after \u{201C}Listening to\u{201D} (name it Encore). The Discord app has to be running.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-
-            if let error = s.lastError {
-                Text(error).foregroundStyle(.red)
-            }
-        }
-        .formStyle(.grouped)
-    }
-}
-
 private struct AccountSettings: View {
     @Environment(AppModel.self) private var model
     @State private var confirmSignOut = false
@@ -256,7 +180,7 @@ private struct AccountSettings: View {
                 if model.browser.isSignedIn {
                     Button("Sign Out and Clear Website Data", role: .destructive) { confirmSignOut = true }
                 } else {
-                    Button("Sign In to YouTube…") { model.destination = .home; model.browser.signIn() }
+                    Button("Sign In to YouTube…") { model.navigate(.youtube); model.browser.signIn() }
                 }
             }
             Toggle("Hide YouTube's own header and sidebar (Encore provides them)", isOn: $settings.cleanYouTubeChrome)

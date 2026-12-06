@@ -589,7 +589,7 @@ struct PlayerProblemCard: View {
                 Button { model.setMode(.video) } label: { Label("Show Video Page", systemImage: "play.rectangle") }
                     .buttonStyle(GradientButtonStyle())
                 if !model.browser.isSignedIn {
-                    Button { model.destination = .home; model.browser.signIn() } label: { Label("Sign In", systemImage: "person.crop.circle") }
+                    Button { model.navigate(.youtube); model.browser.signIn() } label: { Label("Sign In", systemImage: "person.crop.circle") }
                         .buttonStyle(.bordered).controlSize(.large)
                 }
                 Button { model.player.webView.reload() } label: { Label("Retry", systemImage: "arrow.clockwise") }

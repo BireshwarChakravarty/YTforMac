@@ -9,11 +9,29 @@ struct SidebarView: View {
             set: { if let d = $0 { model.select(d) } }
         )
         List(selection: selection) {
-            Section("YouTube") {
-                ForEach(Destination.browse) { d in SidebarRow(destination: d).tag(d) }
+            Section {
+                ForEach(Destination.main) { d in SidebarRow(destination: d).tag(d) }
             }
             Section("Library") {
                 ForEach(Destination.library) { d in SidebarRow(destination: d).tag(d) }
+            }
+            if !model.mixes.isEmpty {
+                Section("Your mixes") {
+                    ForEach(model.mixes) { mix in
+                        Button { model.play(mix) } label: {
+                            HStack(spacing: 10) {
+                                RemoteImage(url: mix.thumbnail, cornerRadius: 6).frame(width: 26, height: 26)
+                                Text(mix.title).font(Theme.Fonts.body(13)).lineLimit(1)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu { ItemMenu(item: mix) }
+                    }
+                }
+            }
+            Section("More") {
+                SidebarRow(destination: .youtube).tag(Destination.youtube)
             }
         }
         .listStyle(.sidebar)
@@ -110,8 +128,8 @@ private struct AccountFooter: View {
                         .foregroundStyle(Theme.Palette.textTertiary)
                         .lineLimit(1)
                 } else {
-                    Text("Sign in to YouTube").font(Theme.Fonts.title(13)).lineLimit(1).minimumScaleFactor(0.85)
-                    Text("Feed & subscriptions")
+                    Text("Sign in").font(Theme.Fonts.title(13)).lineLimit(1)
+                    Text("Your YouTube Music library")
                         .font(.system(size: 11, weight: .medium, design: .rounded))
                         .foregroundStyle(Theme.Palette.textTertiary)
                         .lineLimit(1)
@@ -132,7 +150,7 @@ private struct AccountFooter: View {
                     Divider()
                     Button("Sign Out of YouTube", role: .destructive) { browser.signOut() }
                 } else {
-                    Button("Sign In…") { model.destination = .home; browser.signIn() }
+                    Button("Sign In…") { model.navigate(.youtube); browser.signIn() }
                 }
                 Divider()
                 Button("Settings…") { openSettings() }
@@ -153,7 +171,7 @@ private struct AccountFooter: View {
         .padding(10)
         .contentShape(Rectangle())
         .onTapGesture {
-            if !browser.isSignedIn { model.destination = .home; browser.signIn() }
+            if !browser.isSignedIn { model.navigate(.youtube); browser.signIn() }
         }
     }
 

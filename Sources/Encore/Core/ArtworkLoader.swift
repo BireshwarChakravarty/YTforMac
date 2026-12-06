@@ -37,6 +37,19 @@ actor ArtworkLoader {
         return URLSession(configuration: config)
     }()
 
+    /// Artwork from a known address (YouTube Music's square album art).
+    func artwork(from url: URL, key: String) async -> ArtworkResult? {
+        if let hit = cache["art:" + key] { return hit }
+        guard let (data, response) = try? await session.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let image = NSImage(data: data),
+              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let result = ArtworkResult(image: NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)),
+                                   palette: Self.palette(from: cg))
+        cache["art:" + key] = result
+        return result
+    }
+
     func artwork(for videoId: String) async -> ArtworkResult? {
         if let hit = cache[videoId] { return hit }
         for name in ["maxresdefault", "sddefault", "hqdefault", "mqdefault"] {

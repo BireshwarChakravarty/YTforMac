@@ -58,6 +58,14 @@ final class PlayerEngine: NSObject {
     private var standbyView: WKWebView { activeDeck == 0 ? deckB : deckA }
 
     @ObservationIgnored var onBrowseRequest: (@MainActor (URL) -> Void)?
+    /// The next track's address, from Encore's queue (nil: ask the page).
+    @ObservationIgnored var nextProvider: (@MainActor () -> URL?)?
+    /// Next / Previous / a track's end, when Encore's queue decides what plays.
+    @ObservationIgnored var onNextRequest: (@MainActor () -> Bool)?
+    @ObservationIgnored var onPreviousRequest: (@MainActor () -> Bool)?
+    @ObservationIgnored var onTrackEnded: (@MainActor () -> Void)?
+    /// Square album art for a video, when the queue has it (YouTube Music's own artwork).
+    @ObservationIgnored var artworkURLProvider: (@MainActor (String) -> URL?)?
     @ObservationIgnored var onStateChange: (@MainActor () -> Void)?
     /// Called when the number of on-screen visualisers changes between zero and non-zero.
     @ObservationIgnored var onVisualizerDemand: (@MainActor (Bool) -> Void)?
@@ -184,7 +192,7 @@ final class PlayerEngine: NSObject {
         guard host.hasSuffix("youtube.com") else { return nil }
         var c = URLComponents(url: url, resolvingAgainstBaseURL: false)
         c?.scheme = "https"
-        c?.host = "www.youtube.com"
+        c?.host = host == "music.youtube.com" ? "music.youtube.com" : "www.youtube.com"
         if url.path.hasPrefix("/playlist"), let list = c?.queryItems?.first(where: { $0.name == "list" })?.value {
             var w = URLComponents(string: "https://www.youtube.com/watch")!
             w.queryItems = [URLQueryItem(name: "list", value: list)]
@@ -230,11 +238,18 @@ final class PlayerEngine: NSObject {
             beginMix(over: 2.0, startAt: 0)
             return
         }
+        if standbyReady {
+            beginMix(over: 0.3, startAt: 0)     // already loaded: switch over at once
+            return
+        }
+        if onNextRequest?() == true { return }
         run("window.__encore && window.__encore.next()")
     }
 
     func previous() {
         if isMixing { finishMix() }
+        if position() > 4 { seek(to: 0); return }
+        if onPreviousRequest?() == true { return }
         webView.evaluateJavaScript("window.__encore ? window.__encore.previous() : 'history'") { [weak self] result, _ in
             guard let self else { return }
             if (result as? String) == "history" {
@@ -357,6 +372,19 @@ final class PlayerEngine: NSObject {
     /// playback would simply stop after this track).
     func prepareNext(_ done: @escaping @MainActor (String?) -> Void) {
         guard !isMixing else { done(nil); return }
+        if let provider = nextProvider {
+            guard let url = provider(), let id = Self.videoId(from: url), id != videoId,
+                  var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { done(nil); return }
+            if id == standbyId { done(id); return }
+            resetStandby()
+            standbyId = id
+            standbyURL = url
+            standbyLoadedAt = Date()
+            c.fragment = "encore-standby"
+            standbyView.load(URLRequest(url: c.url ?? url))
+            done(id)
+            return
+        }
         webView.evaluateJavaScript("window.__encore ? window.__encore.nextURL() : ''") { [weak self] result, _ in
             guard let self else { return }
             guard let string = result as? String, !string.isEmpty, let raw = URL(string: string),
@@ -365,19 +393,10 @@ final class PlayerEngine: NSObject {
                 done(nil); return
             }
             if id == self.standbyId { done(id); return }   // already loading, ready or ruled out
-            // Audio mode: the next track's album recording, when there is one.
-            let wantsAlbum = self.settings.mode == .audio && self.settings.preferAlbumVersions && !AppModel.inPlaylist(url)
             Task { @MainActor in
                 var c = original
-                var nextId = id
-                var nextURL = url
-                if wantsAlbum, let alt = await SongVersions.albumVersion(of: id),
-                   let altURL = URL(string: "https://www.youtube.com/watch?v=\(alt)"),
-                   let altC = URLComponents(url: altURL, resolvingAgainstBaseURL: false) {
-                    nextId = alt
-                    nextURL = altURL
-                    c = altC
-                }
+                let nextId = id
+                let nextURL = url
                 guard !self.isMixing else { done(nil); return }
                 self.resetStandby()
                 self.standbyId = nextId
@@ -392,6 +411,10 @@ final class PlayerEngine: NSObject {
 
     /// The ID of the track YouTube would play next, without loading it.
     func peekNext(_ done: @escaping @MainActor (String?) -> Void) {
+        if let provider = nextProvider {
+            done(provider().flatMap { Self.videoId(from: $0) })
+            return
+        }
         webView.evaluateJavaScript("window.__encore ? window.__encore.nextURL() : ''") { result, _ in
             guard let string = result as? String, let raw = URL(string: string),
                   let url = Self.normalize(raw), let id = Self.videoId(from: url) else { done(nil); return }
@@ -589,12 +612,17 @@ final class PlayerEngine: NSObject {
             apply(state: body)
         case "browse":
             if let s = body["url"] as? String, let url = URL(string: s) { onBrowseRequest?(url) }
+        case "trackEnded":
+            // The page held the track at its end (Encore's queue decides what's next).
+            if isMixing { break }
+            if standbyReady { beginMix(over: 0.3, startAt: 0) } else { onTrackEnded?() }
         case "ready":
             syncVisualizer()
             syncSettings(deck)
             // Always hand the page Encore's volume: YouTube remembers its own,
             // which may be stale. The page applies it once the player exists.
             run("window.__encore && window.__encore.setUserVolume(\(volume), \(isMuted))", on: deck)
+            run("window.__encore && window.__encore.setOwnsQueue(\(nextProvider != nil))", on: deck)
             fadeLevel = 1
         default:
             break
@@ -679,8 +707,11 @@ final class PlayerEngine: NSObject {
 
     private func loadArtwork(for id: String) {
         artworkTask?.cancel()
+        let preferred = artworkURLProvider?(id)
         artworkTask = Task { [weak self] in
-            let result = await ArtworkLoader.shared.artwork(for: id)
+            var result: ArtworkResult?
+            if let preferred { result = await ArtworkLoader.shared.artwork(from: preferred, key: id) }
+            if result == nil { result = await ArtworkLoader.shared.artwork(for: id) }
             guard !Task.isCancelled, let self, self.videoId == id else { return }
             self.artwork = result?.image
             self.palette = result?.palette ?? .brand

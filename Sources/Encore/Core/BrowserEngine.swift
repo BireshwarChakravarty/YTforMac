@@ -2,49 +2,64 @@ import AppKit
 import Observation
 import WebKit
 
-/// Destinations shown in the sidebar.
-enum Destination: String, CaseIterable, Identifiable, Hashable {
-    case nowPlaying, home, subscriptions, explore, history, watchLater, liked, playlists
+/// Where the main window is: Encore's own YouTube Music screens, Now Playing,
+/// or the YouTube website (for videos and anything else).
+enum Destination: Hashable, Identifiable {
+    case nowPlaying, home, explore, liked, albums, artists, playlists, history, youtube
+    /// An album, playlist, artist, mood or chart page.
+    case page(id: String, params: String?, title: String)
+    case search(String)
 
-    var id: String { rawValue }
+    var id: String {
+        switch self {
+        case .page(let id, let params, _): return "page:\(id):\(params ?? "")"
+        case .search(let q): return "search:\(q)"
+        default: return title
+        }
+    }
 
     var title: String {
         switch self {
         case .nowPlaying: return "Now Playing"
         case .home: return "Home"
-        case .subscriptions: return "Subscriptions"
         case .explore: return "Explore"
-        case .history: return "History"
-        case .watchLater: return "Watch Later"
-        case .liked: return "Liked Videos"
+        case .liked: return "Liked Songs"
+        case .albums: return "Albums"
+        case .artists: return "Artists"
         case .playlists: return "Playlists"
+        case .history: return "History"
+        case .youtube: return "YouTube"
+        case .page(_, _, let title): return title
+        case .search(let q): return q
         }
     }
 
     var symbol: String {
         switch self {
-        case .nowPlaying: return "waveform.circle.fill"
+        case .nowPlaying: return "waveform"
         case .home: return "house.fill"
-        case .subscriptions: return "play.square.stack.fill"
         case .explore: return "safari.fill"
-        case .history: return "clock.arrow.circlepath"
-        case .watchLater: return "clock.fill"
-        case .liked: return "hand.thumbsup.fill"
+        case .liked: return "heart.fill"
+        case .albums: return "square.stack.fill"
+        case .artists: return "music.mic"
         case .playlists: return "music.note.list"
+        case .history: return "clock.arrow.circlepath"
+        case .youtube: return "play.rectangle.fill"
+        case .page: return "music.note"
+        case .search: return "magnifyingglass"
         }
     }
 
-    var url: URL? {
-        let base = "https://www.youtube.com"
+    /// YouTube Music's own page behind it.
+    var browseId: String? {
         switch self {
-        case .nowPlaying: return nil
-        case .home: return URL(string: base + "/")
-        case .subscriptions: return URL(string: base + "/feed/subscriptions")
-        case .explore: return URL(string: base + "/feed/explore")
-        case .history: return URL(string: base + "/feed/history")
-        case .watchLater: return URL(string: base + "/playlist?list=WL")
-        case .liked: return URL(string: base + "/playlist?list=LL")
-        case .playlists: return URL(string: base + "/feed/playlists")
+        case .liked: return "VLLM"
+        case .albums: return "FEmusic_liked_albums"
+        case .artists: return "FEmusic_library_corpus_track_artists"
+        case .playlists: return "FEmusic_liked_playlists"
+        case .history: return "FEmusic_history"
+        case .page(let id, _, _): return id
+        default: return nil
         }
     }
 
@@ -52,17 +67,20 @@ enum Destination: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .nowPlaying: return "0"
         case .home: return "1"
-        case .subscriptions: return "2"
-        case .explore: return "3"
-        case .history: return "4"
-        case .watchLater: return "5"
-        case .liked: return "6"
-        case .playlists: return "7"
+        case .explore: return "2"
+        case .liked: return "3"
+        case .albums: return "4"
+        case .artists: return "5"
+        case .playlists: return "6"
+        case .history: return "7"
+        case .youtube: return "8"
+        default: return nil
         }
     }
 
-    static let browse: [Destination] = [.home, .subscriptions, .explore]
-    static let library: [Destination] = [.history, .watchLater, .liked, .playlists]
+    static let main: [Destination] = [.home, .explore]
+    static let library: [Destination] = [.liked, .albums, .artists, .playlists, .history]
+    static let menu: [Destination] = [.nowPlaying, .home, .explore, .liked, .albums, .artists, .playlists, .history, .youtube]
 }
 
 /// Owns the browsing web view: YouTube's feeds, search, channels and
@@ -108,15 +126,13 @@ final class BrowserEngine: NSObject {
     }
 
     func loadInitialIfNeeded() {
-        guard !didInitialLoad else { return }
-        didInitialLoad = true
-        go(to: .home)
-    }
-
-    func go(to destination: Destination) {
-        guard let url = destination.url else { return }
+        guard !didInitialLoad, let url = URL(string: "https://www.youtube.com/") else { return }
         didInitialLoad = true
         load(url)
+    }
+
+    func goHome() {
+        if let url = URL(string: "https://www.youtube.com/") { load(url) }
     }
 
     func load(_ url: URL) {
@@ -158,7 +174,7 @@ final class BrowserEngine: NSObject {
                     UserDefaults.standard.removeObject(forKey: "accountName")
                     UserDefaults.standard.removeObject(forKey: "accountHandle")
                     UserDefaults.standard.removeObject(forKey: "accountPhoto")
-                    self?.go(to: .home)
+                    self?.goHome()
                 }
             }
         }
@@ -191,7 +207,7 @@ final class BrowserEngine: NSObject {
                     guard let self, let url = web.url, PlayerEngine.isPlayable(url),
                           url.path != "/playlist" else { return }
                     self.requestPlay(url)
-                    if web.canGoBack { web.goBack() } else { self.go(to: .home) }
+                    if web.canGoBack { web.goBack() } else { self.goHome() }
                 }
             },
         ]

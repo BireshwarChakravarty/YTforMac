@@ -131,7 +131,7 @@ struct EncoreCommands: Commands {
             Button(MiniPlayerController.shared.isVisible ? "Close Mini Player" : "Open Mini Player") { MiniPlayerController.shared.toggle() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
             Divider()
-            ForEach(Destination.allCases) { d in
+            ForEach(Destination.menu) { d in
                 if let key = d.shortcut {
                     Button(d.title) { model.select(d); openWindow(id: "main") }
                         .keyboardShortcut(KeyEquivalent(key), modifiers: .command)

@@ -29,6 +29,15 @@ enum DebugSnapshots {
             try? await Task.sleep(for: .seconds(wait))
             await logPage(model)
             log(model, "initial")
+            // The Glow Now Playing and the DJ view first (queue from YouTube Music).
+            model.settings.nowPlayingStyle = .glow
+            try? await Task.sleep(for: .seconds(4))
+            await captureMain(dir, "0-glow-nowplaying")
+            model.settings.nowPlayingStyle = .studio
+            try? await Task.sleep(for: .seconds(3))
+            await captureMain(dir, "0-studio")
+            model.settings.nowPlayingStyle = .visualiser
+            try? await Task.sleep(for: .seconds(2))
             await captureMain(dir, "1-audio-\(model.settings.visualizerStyle.rawValue)")
 
             for style in [VisualizerStyle.spectrum, .aurora, .silk, .drive, .waves, .halo, .classic, .warp] {
@@ -77,9 +86,16 @@ enum DebugSnapshots {
             await captureMain(dir, "3-video")
             log(model, "video mode")
 
+            model.settings.nowPlayingStyle = .glow
+            model.select(.explore)
+            try? await Task.sleep(for: .seconds(6))
+            await captureMain(dir, "4-explore")
+            model.select(.search("the weeknd"))
+            try? await Task.sleep(for: .seconds(7))
+            await captureMain(dir, "4-search")
             model.select(.home)
             try? await Task.sleep(for: .seconds(7))
-            await captureMain(dir, "4-browse-home")
+            await captureMain(dir, "4-home")
 
             MiniPlayerController.shared.show()
             try? await Task.sleep(for: .seconds(4))

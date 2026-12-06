@@ -281,6 +281,9 @@ enum Scripts {
       // player's loudness normalisation keeps working and nothing fights it.
       let userVol = null, userMuted = null, gain = isStandby ? 0 : 1;
       let ramp = null, rampTimer = null, lastEnforce = 0, outgoing = false, keepPitch = true;
+      // Encore's queue decides what plays next: the page holds each track at its
+      // end (so its own autoplay never starts) and says so.
+      let ownsQueue = false, endedFor = '';
 
       // ---------- Player access ----------
       const player = () => document.getElementById('movie_player');
@@ -458,9 +461,20 @@ enum Scripts {
       // The outgoing deck of a mix never reaches 'ended', so YouTube's
       // autoplay can't start the track the other deck is already playing.
       const onTime = () => {
-        if (!outgoing) return;
         const v = video();
-        if (v && isFinite(v.duration) && v.duration - v.currentTime < 0.6) { try { v.pause(); } catch (e) {} }
+        if (!v || !isFinite(v.duration) || v.duration < 1) return;
+        if (outgoing) {
+          if (v.duration - v.currentTime < 0.6) { try { v.pause(); } catch (e) {} }
+          return;
+        }
+        if (ownsQueue && !isAd() && v.duration - v.currentTime < 0.35) {
+          const id = (snapshot().videoId || '') + ':' + Math.round(v.duration);
+          if (endedFor !== id) {
+            endedFor = id;
+            try { v.pause(); } catch (e) {}
+            post('trackEnded', {});
+          }
+        }
       };
       // Media events don't bubble, but a capturing listener on the document
       // sees them, even for a video element that isn't wired up yet.
@@ -504,6 +518,11 @@ enum Scripts {
           if (skip) skip.click();
         }
         if (settings.dismissStillWatching) {
+          const there = document.querySelector('ytmusic-you-there-renderer');
+          if (there && there.offsetParent !== null) {
+            const b = there.querySelector('button, tp-yt-paper-button, yt-button-renderer');
+            if (b) { b.click(); setTimeout(() => call('playVideo'), 250); }
+          }
           const dialog = document.querySelector('ytd-popup-container yt-confirm-dialog-renderer, ytd-popup-container tp-yt-paper-dialog');
           if (dialog && dialog.offsetParent !== null) {
             const btn = dialog.querySelector('#confirm-button button, #confirm-button, yt-button-renderer[dialog-confirm] button');
@@ -679,6 +698,7 @@ enum Scripts {
         setAutoSkipAds(on) { settings.autoSkipAds = !!on; },
         setDismissStillWatching(on) { settings.dismissStillWatching = !!on; },
         setVisualizer(on) {},
+        setOwnsQueue(on) { ownsQueue = !!on; },
         forceState() { pushState(true); },
       };
 

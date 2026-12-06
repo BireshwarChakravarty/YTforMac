@@ -19,7 +19,7 @@ struct MainView: View {
         // could leave the toolbar (and its Video / Audio switch) hidden after
         // leaving full screen.
         .toolbar(model.immersive ? .hidden : .visible, for: .windowToolbar)
-        .frame(minWidth: 940, minHeight: 600)
+        .frame(minWidth: 1000, minHeight: 640)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
             if model.immersive { withAnimation { model.immersive = false } }
         }
@@ -29,13 +29,13 @@ struct MainView: View {
         @Bindable var model = model
         return NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView()
-                .navigationSplitViewColumnWidth(min: 200, ideal: 228, max: 280)
+                .navigationSplitViewColumnWidth(min: 210, ideal: 236, max: 290)
         } detail: {
             ContentArea()
                 .toolbar { toolbarContent }
                 .navigationTitle(title)
         }
-        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search YouTube or paste a link")
+        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search songs, albums, artists, or paste a link")
         .searchSuggestions {
             ForEach(suggester.suggestions, id: \.self) { s in
                 Label(s, systemImage: "magnifyingglass").searchCompletion(s)
@@ -52,56 +52,49 @@ struct MainView: View {
 
     private var title: String {
         switch model.destination {
-        case .nowPlaying: return model.player.hasMedia ? model.player.title : "Now Playing"
-        default: return model.browser.pageTitle.isEmpty ? model.destination.title : model.browser.pageTitle
+        case .nowPlaying: return model.player.hasMedia ? (model.queue.current?.title ?? model.player.title) : "Now Playing"
+        case .youtube: return model.browser.pageTitle.isEmpty ? "YouTube" : model.browser.pageTitle
+        default: return model.destination.title
         }
     }
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
-            Button { goBack() } label: { Image(systemName: "chevron.left") }
+            Button { model.goBack() } label: { Image(systemName: "chevron.left") }
                 .help("Back")
-                .disabled(!canGoBack)
-            Button { goForward() } label: { Image(systemName: "chevron.right") }
+                .disabled(!model.canGoBack && !(model.destination == .youtube && model.browser.canGoBack))
+            Button { model.goForward() } label: { Image(systemName: "chevron.right") }
                 .help("Forward")
-                .disabled(!canGoForward)
+                .disabled(!model.canGoForward)
         }
         ToolbarItemGroup(placement: .primaryAction) {
             ModePicker().fixedSize()
-            if model.player.hasMedia {
+            if model.player.hasMedia, model.settings.mode == .video {
                 QualityMenu()
             }
             Button { MiniPlayerController.shared.toggle() } label: { Image(systemName: "pip.enter") }
                 .help("Floating mini player")
         }
     }
-
-    private var browsing: Bool { model.destination != .nowPlaying }
-    private var canGoBack: Bool { browsing ? model.browser.canGoBack : model.player.canGoBack }
-    private var canGoForward: Bool { browsing ? model.browser.canGoForward : model.player.canGoForward }
-    private func goBack() { model.goBack() }
-    private func goForward() { model.goForward() }
 }
 
-/// Keeps both web views mounted (so neither ever reloads) and layers the
-/// native Now Playing screen on top when appropriate.
+/// Keeps both web views mounted (so neither ever reloads) and shows the right
+/// screen on top: Encore's own YouTube Music pages, Now Playing, the video, or YouTube.
 struct ContentArea: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let player = model.player
-        let onNowPlaying = model.destination == .nowPlaying
+        let destination = model.destination
+        let onNowPlaying = destination == .nowPlaying
         let showVideo = onNowPlaying && model.settings.mode == .video && player.hasMedia
-        let showNowPlaying = onNowPlaying && !showVideo
-        let showBrowser = !onNowPlaying
-        // On the video page YouTube's own controls are on the video (and fade
-        // while you watch), so Encore's bar would only repeat them.
-        let showBar = player.hasMedia && !showNowPlaying && !showVideo
+        let showBrowser = destination == .youtube
+        let showBar = player.hasMedia && !onNowPlaying
 
         VStack(spacing: 0) {
             ZStack {
-                Theme.Palette.background
+                GlowBackground()
                 WebViewHost(webView: model.browser.webView)
                     .opacity(showBrowser ? 1 : 0)
                     .allowsHitTesting(showBrowser)
@@ -114,8 +107,12 @@ struct ContentArea: View {
                 if showBrowser && model.browser.isLoading {
                     LoadingBar().frame(maxHeight: .infinity, alignment: .top)
                 }
-                if showNowPlaying {
-                    NowPlayingView().transition(.opacity)
+                if onNowPlaying && !showVideo {
+                    NowPlayingScreen().transition(.opacity)
+                } else if !onNowPlaying && !showBrowser {
+                    MusicPageView(destination: destination)
+                        .id(destination.id)
+                        .transition(.opacity)
                 }
             }
             if showBar {
@@ -123,7 +120,7 @@ struct ContentArea: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.easeInOut(duration: 0.3), value: showNowPlaying)
+        .animation(.easeInOut(duration: 0.25), value: destination)
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: showBar)
     }
 }
@@ -192,14 +189,9 @@ final class SearchSuggester {
         task = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }
-            var c = URLComponents(string: "https://suggestqueries.google.com/complete/search")!
-            c.queryItems = [.init(name: "client", value: "firefox"), .init(name: "ds", value: "yt"), .init(name: "q", value: query)]
-            guard let url = c.url,
-                  let (data, _) = try? await URLSession.shared.data(from: url),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [Any],
-                  json.count > 1, let list = json[1] as? [String] else { return }
+            let list = await YTMusic.shared.suggestions(query)
             guard !Task.isCancelled else { return }
-            self?.suggestions = Array(list.prefix(8))
+            self?.suggestions = list
         }
     }
 }

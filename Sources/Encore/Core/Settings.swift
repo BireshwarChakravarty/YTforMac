@@ -125,6 +125,26 @@ enum VisualizerColorSource: String, CaseIterable, Identifiable, Codable {
     var title: String { self == .artwork ? "From Artwork" : "Encore Gradient" }
 }
 
+/// How Now Playing looks.
+enum NowPlayingStyle: String, CaseIterable, Identifiable, Codable {
+    case glow, studio, visualiser
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .glow: return "Now Playing"
+        case .studio: return "DJ View"
+        case .visualiser: return "Visualiser"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .glow: return "music.note"
+        case .studio: return "slider.horizontal.3"
+        case .visualiser: return "waveform"
+        }
+    }
+}
+
 /// What happens between one track and the next.
 enum TransitionMode: String, CaseIterable, Identifiable, Codable {
     case off, crossfade, djMix
@@ -177,12 +197,9 @@ final class AppSettings {
     var skipEndSilence: Bool { didSet { save(skipEndSilence, "skipEndSilence") } }
     /// Speed changes keep the pitch (off: like a record, faster is higher).
     var keepPitch: Bool { didSet { save(keepPitch, "keepPitch") } }
-    /// In audio mode, play a music video's album recording when YouTube Music pairs one (Premium).
-    var preferAlbumVersions: Bool { didSet { save(preferAlbumVersions, "preferAlbumVersions") } }
-    var discordPresence: Bool { didSet { save(discordPresence, "discordPresence") } }
-    var discordClientId: String { didSet { save(discordClientId, "discordClientId") } }
     /// System-wide shortcuts (Control-Option-Command + P, arrows) while Encore is in the background.
     var globalShortcuts: Bool { didSet { save(globalShortcuts, "globalShortcuts") } }
+    var nowPlayingStyle: NowPlayingStyle { didSet { save(nowPlayingStyle.rawValue, "nowPlayingStyle") } }
 
     // Session restore (not shown in Settings).
     var lastURL: String? { didSet { save(lastURL, "lastURL") } }
@@ -230,10 +247,8 @@ final class AppSettings {
         matchTempo = bool("matchTempo", true)
         skipEndSilence = bool("skipEndSilence", true)
         keepPitch = bool("keepPitch", true)
-        preferAlbumVersions = bool("preferAlbumVersions", true)
-        discordPresence = bool("discordPresence", false)
-        discordClientId = defaults.string(forKey: "discordClientId") ?? ""
         globalShortcuts = bool("globalShortcuts", true)
+        nowPlayingStyle = string("nowPlayingStyle", NowPlayingStyle.glow)
         lastURL = defaults.string(forKey: "lastURL")
         lastPosition = double("lastPosition", 0)
         lastVolume = double("lastVolume", 100)

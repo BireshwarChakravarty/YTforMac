@@ -18,10 +18,16 @@ final class AppModel {
     @ObservationIgnored private(set) var nowPlaying: NowPlayingCenter!
     /// SponsorBlock, chapters, the sleep timer, resume and notifications.
     let extras: PlaybackExtras
-    /// Last.fm and ListenBrainz.
-    let scrobbler: Scrobbler
-    @ObservationIgnored let discord = DiscordPresence()
-    @ObservationIgnored private var discordActivity: DiscordPresence.Activity?
+    /// What plays next (YouTube Music's queue, owned by Encore).
+    let queue = MusicQueue()
+    /// Loaded YouTube Music pages, kept while the app runs.
+    @ObservationIgnored private var pageCache: [String: YTPage] = [:]
+    /// Your mixes, from the home page (for the sidebar).
+    private(set) var mixes: [YTItem] = []
+    private(set) var canGoBack = false
+    private(set) var canGoForward = false
+    @ObservationIgnored private var backStack: [Destination] = []
+    @ObservationIgnored private var forwardStack: [Destination] = []
 
     /// The selected sidebar destination in the main window.
     var destination: Destination = .home
@@ -40,11 +46,35 @@ final class AppModel {
         audioTap = tap
         player = PlayerEngine(settings: AppSettings.shared)
         extras = PlaybackExtras(player: player, settings: AppSettings.shared, beats: tap.beats)
-        scrobbler = Scrobbler(player: player)
         browser = BrowserEngine(settings: AppSettings.shared)
         nowPlaying = NowPlayingCenter(player: player)
         lyrics.player = player
         lyrics.audioTap = audioTap
+        queue.player = player
+        player.nextProvider = { [weak self] in self?.queue.nextURL }
+        player.onNextRequest = { [weak self] in
+            guard let self, let item = self.queue.advance(), let id = item.videoId, let url = MusicQueue.watchURL(id) else { return false }
+            self.player.load(url)
+            return true
+        }
+        player.onPreviousRequest = { [weak self] in
+            guard let self, let item = self.queue.back(), let id = item.videoId, let url = MusicQueue.watchURL(id) else { return false }
+            self.player.load(url)
+            return true
+        }
+        player.onTrackEnded = { [weak self] in
+            guard let self else { return }
+            if let item = self.queue.advance(), let id = item.videoId, let url = MusicQueue.watchURL(id) {
+                self.player.load(url)
+            } else {
+                self.player.pause()
+            }
+        }
+        player.artworkURLProvider = { [weak self] id in
+            guard let self else { return nil }
+            return self.queue.items.first(where: { $0.videoId == id && !$0.wide })?.thumbnail
+        }
+        extras.nextItemProvider = { [weak self] in self?.queue.next }
 
         player.onBrowseRequest = { [weak self] url in
             self?.browse(url)
@@ -52,9 +82,9 @@ final class AppModel {
         player.onStateChange = { [weak self] in
             guard let self else { return }
             self.nowPlaying.update()
+            self.queue.sync(to: self.player.videoId)
             self.extras.update()
             self.visualizer.isPlaying = self.player.isPlaying
-            self.updateDiscord()
             self.audioTap.setPlaying(self.player.isPlaying)
             if self.settings.visualizerStyle.isLyrics { self.refreshLyrics() }
         }
@@ -85,12 +115,13 @@ final class AppModel {
         }
         if player.hasMedia { destination = .nowPlaying }
         refreshAudioCapture()
-        applyConnections()
         GlobalShortcuts.shared.setEnabled(settings.globalShortcuts)
         let args = ProcessInfo.processInfo.arguments
-        if let i = args.firstIndex(of: "--show"), i + 1 < args.count, let d = Destination(rawValue: args[i + 1]) {
+        if let i = args.firstIndex(of: "--show"), i + 1 < args.count,
+           let d = Destination.menu.first(where: { $0.title.lowercased().replacingOccurrences(of: " ", with: "") == args[i + 1].lowercased() }) {
             select(d)
         }
+        Task { await loadMixes() }
         DebugSnapshots.runIfRequested(model: self)
     }
 
@@ -106,7 +137,7 @@ final class AppModel {
         if let m = value("--mode").flatMap(PlaybackMode.init(rawValue:)) { settings.mode = m }
         if let v = value("--visualizer").flatMap(VisualizerStyle.init(rawValue:)) { settings.visualizerStyle = v }
         if let s = value("--play"), let url = Self.youtubeURL(in: s), PlayerEngine.isPlayable(url) {
-            player.load(url)
+            play(url)
             return true
         }
         return false
@@ -114,17 +145,17 @@ final class AppModel {
 
     // MARK: Navigation
 
+    /// Plays a YouTube or YouTube Music link: the song with its playlist, or a radio from it.
     func play(_ url: URL) {
-        destination = .nowPlaying
-        // Audio mode: the album recording rather than the music video, when YouTube Music pairs one.
-        guard settings.mode == .audio, settings.preferAlbumVersions, !Self.inPlaylist(url),
-              let id = PlayerEngine.videoId(from: url) else {
+        navigate(.nowPlaying)
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let list = items.first(where: { $0.name == "list" })?.value
+        if let id = PlayerEngine.videoId(from: url) {
+            queue.play(videoId: id, playlistId: list)
+        } else if let list {
+            queue.play(playlistId: list)
+        } else {
             player.load(url)
-            return
-        }
-        Task {
-            let alt = await SongVersions.albumVersion(of: id)
-            player.load(alt.flatMap { URL(string: "https://www.youtube.com/watch?v=\($0)") } ?? url)
         }
     }
 
@@ -132,29 +163,91 @@ final class AppModel {
         URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "list" } == true
     }
 
+    /// Plays an item from a list: songs start a queue of the list, albums and
+    /// playlists play from the top, artists start their radio.
+    func play(_ item: YTItem, in list: [YTItem] = [], playlistId: String? = nil) {
+        if let vid = item.videoId {
+            if list.count > 1 { queue.play(item, from: list, playlistId: playlistId) }
+            else { queue.play(videoId: vid, playlistId: item.playlistId ?? playlistId) }
+            navigate(.nowPlaying)
+        } else if let pl = item.playlistId {
+            queue.play(playlistId: pl)
+            navigate(.nowPlaying)
+        } else {
+            open(item)
+        }
+    }
+
+    /// Opens an album, playlist or artist page.
+    func open(_ item: YTItem) {
+        guard let id = item.browseId else { play(item); return }
+        navigate(.page(id: id, params: item.params, title: item.title))
+    }
+
+    /// A YouTube page that isn't a video: the YouTube view.
     func browse(_ url: URL) {
         browser.load(url)
-        if destination == .nowPlaying { destination = .home }
+        navigate(.youtube)
     }
 
-    func select(_ destination: Destination) {
-        if destination != .nowPlaying, destination == self.destination {
-            browser.go(to: destination) // re-selecting reloads the feed
-        } else if destination != .nowPlaying {
-            browser.go(to: destination)
+    func select(_ destination: Destination) { navigate(destination) }
+
+    func navigate(_ d: Destination) {
+        guard d != destination else {
+            if d == .home { pageCache[d.id] = nil; refreshToken += 1 }
+            return
         }
-        self.destination = destination
+        backStack.append(destination)
+        if backStack.count > 50 { backStack.removeFirst() }
+        forwardStack = []
+        destination = d
+        syncHistoryFlags()
     }
 
-    /// Search field submit: plays links directly, searches otherwise.
+    /// Bumped to make the visible page load again.
+    private(set) var refreshToken = 0
+
+    private func syncHistoryFlags() {
+        canGoBack = !backStack.isEmpty || (destination == .youtube && browser.canGoBack)
+        canGoForward = !forwardStack.isEmpty
+    }
+
+    /// A YouTube Music page, from memory when it was loaded before.
+    func page(for d: Destination, fresh: Bool = false) async -> YTPage? {
+        if !fresh, let hit = pageCache[d.id] { return hit }
+        let result: YTPage?
+        switch d {
+        case .home: result = await YTMusic.shared.home()
+        case .explore: result = await YTMusic.shared.explore()
+        case .search(let q): result = await YTMusic.shared.search(q)
+        default:
+            guard let id = d.browseId else { return nil }
+            if case .page(_, let params, _) = d { result = await YTMusic.shared.page(id, params: params) }
+            else { result = await YTMusic.shared.page(id) }
+        }
+        if let result { pageCache[d.id] = result }
+        if d == .home, let result { updateMixes(from: result) }
+        return result
+    }
+
+    func loadMixes() async {
+        _ = await page(for: .home)
+    }
+
+    private func updateMixes(from home: YTPage) {
+        let all = home.shelves.flatMap(\.items).filter { $0.kind == .playlist && $0.title.localizedCaseInsensitiveContains("mix") }
+        var seen = Set<String>()
+        mixes = Array(all.filter { seen.insert($0.id).inserted }.prefix(6))
+    }
+
+    /// Search field submit: plays links directly, searches YouTube Music otherwise.
     func submitSearch(_ text: String) {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
         if let url = Self.youtubeURL(in: query) {
             if PlayerEngine.isPlayable(url) && url.path != "/playlist" { play(url) } else { browse(url) }
         } else {
-            browser.search(query)
-            destination = .home
+            navigate(.search(query))
         }
     }
 
@@ -178,12 +271,32 @@ final class AppModel {
         showToast("Link copied", symbol: "link")
     }
 
-    // MARK: Web navigation (acts on whichever page is showing)
+    // MARK: Back and forward
 
-    private var browsing: Bool { destination != .nowPlaying }
-    func goBack() { if browsing { browser.goBack() } else { player.goBack() } }
-    func goForward() { if browsing { browser.goForward() } else { player.goForward() } }
-    func reload() { if browsing { browser.reload() } else { player.webView.reload() } }
+    func goBack() {
+        if destination == .youtube, browser.canGoBack { browser.goBack(); return }
+        guard let d = backStack.popLast() else { return }
+        forwardStack.append(destination)
+        destination = d
+        syncHistoryFlags()
+    }
+
+    func goForward() {
+        guard let d = forwardStack.popLast() else { return }
+        backStack.append(destination)
+        destination = d
+        syncHistoryFlags()
+    }
+
+    func reload() {
+        switch destination {
+        case .youtube: browser.reload()
+        case .nowPlaying: player.webView.reload()
+        default:
+            pageCache[destination.id] = nil
+            refreshToken += 1
+        }
+    }
 
     static func youtubeURL(in text: String) -> URL? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -211,7 +324,7 @@ final class AppModel {
     func toggleImmersive() {
         let entering = !immersive
         if entering {
-            destination = .nowPlaying
+            navigate(.nowPlaying)
             if settings.mode == .video { setMode(.audio) }
         }
         withAnimation(.easeInOut(duration: 0.35)) { immersive = entering }
@@ -239,36 +352,6 @@ final class AppModel {
     func cycleVisualizer() {
         settings.visualizerStyle = settings.visualizerStyle.next
         showToast(settings.visualizerStyle.title, symbol: settings.visualizerStyle.symbol)
-    }
-
-    // MARK: Connections
-
-    func applyConnections() {
-        discord.configure(clientId: settings.discordPresence ? settings.discordClientId : "")
-        discordActivity = nil
-        updateDiscord()
-    }
-
-    /// Discord's "Listening to": the song, its artwork and where in it we are.
-    /// Kept steady between updates, so Discord isn't sent the same thing again.
-    private func updateDiscord() {
-        guard settings.discordPresence, !settings.discordClientId.isEmpty else { return }
-        guard player.hasMedia, !player.isAd, !player.title.isEmpty else {
-            if discordActivity != nil { discordActivity = nil; discord.update(nil) }
-            return
-        }
-        let start = Date().addingTimeInterval(-player.position())
-        let end = player.duration > 0 && !player.isLive ? start.addingTimeInterval(player.duration / max(0.1, player.rate)) : nil
-        var a = DiscordPresence.Activity(title: player.title, artist: player.author,
-                                         artworkURL: "https://i.ytimg.com/vi/\(player.videoId)/hqdefault.jpg",
-                                         url: "https://www.youtube.com/watch?v=\(player.videoId)",
-                                         start: start, end: end, paused: !player.isPlaying)
-        if let last = discordActivity, last.title == a.title, last.paused == a.paused, abs(last.start.timeIntervalSince(a.start)) < 3 {
-            a = last
-        }
-        guard a != discordActivity else { return }
-        discordActivity = a
-        discord.update(a)
     }
 
     // MARK: Appearance
