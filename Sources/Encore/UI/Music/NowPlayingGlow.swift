@@ -380,7 +380,7 @@ private struct RelatedList: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(shelf.title).font(Theme.Fonts.title(14))
                             if shelf.style == .list {
-                                ForEach(shelf.items.prefix(8)) { SongRow(item: $0, list: []) }
+                                ForEach(shelf.items.prefix(8)) { SongRow(item: $0, list: [], compact: true) }
                             } else {
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(alignment: .top, spacing: 12) { ForEach(shelf.items) { ItemCard(item: $0, width: 120) } }

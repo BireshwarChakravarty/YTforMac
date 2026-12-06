@@ -60,7 +60,9 @@ enum Studio {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.system(size: 9.5, weight: .heavy)).tracking(0.6).foregroundStyle(fg3)
             Text(value).font(.system(size: 18, weight: .medium, design: .monospaced)).foregroundStyle(color)
+                .lineLimit(1).minimumScaleFactor(0.6)
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -84,7 +86,7 @@ private struct DeckA: View {
                     .font(.system(size: 10.5, weight: .heavy)).tracking(0.8)
                     Text(model.queue.current?.title ?? player.title).font(.system(size: 19, weight: .heavy, design: .rounded)).lineLimit(1)
                     Text(model.queue.current?.artistLine ?? player.author).font(.system(size: 13, weight: .medium)).foregroundStyle(Studio.fg2).lineLimit(1)
-                    HStack(spacing: 18) {
+                    HStack(alignment: .top, spacing: 14) {
                         Studio.readout("BPM", extras.bpm.map { String(format: "%.1f", $0) } ?? "\u{2014}")
                         Studio.readout("LEFT", formatTime(max(0, player.duration - t)))
                         Studio.readout("BAR", bar.map { String(format: "%.1f", t / $0 + 1) } ?? "\u{2014}")
@@ -133,7 +135,7 @@ private struct DeckB: View {
                 .font(.system(size: 10.5, weight: .heavy)).tracking(0.8)
                 Text(next?.title ?? "Nothing queued").font(.system(size: 19, weight: .heavy, design: .rounded)).lineLimit(1)
                 Text(next?.artistLine ?? " ").font(.system(size: 13, weight: .medium)).foregroundStyle(Studio.fg2).lineLimit(1)
-                HStack(spacing: 18) {
+                HStack(alignment: .top, spacing: 14) {
                     Studio.readout("BPM", bpm.map { String(format: "%.1f", $0) } ?? "\u{2014}")
                     Studio.readout("LENGTH", next?.duration ?? "\u{2014}")
                     Studio.readout("INTO IT", mix?.text.components(separatedBy: " \u{00B7} ").first ?? "\u{2014}", color: Studio.cyan)
@@ -172,6 +174,12 @@ private struct EnergyMap: View {
                 let d = max(player.duration, 1)
                 let n = bins.count
                 let w = size.width / CGFloat(n)
+                // Nothing recorded yet: a quiet centre line and a hint.
+                if !bins.contains(where: { $0 > 0 }) {
+                    ctx.fill(Path(CGRect(x: 0, y: size.height / 2 - 0.5, width: size.width, height: 1)), with: .color(Studio.fg3.opacity(0.5)))
+                    let hint = Text("The energy map fills in as the track plays").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Studio.fg3)
+                    ctx.draw(hint, at: CGPoint(x: size.width / 2, y: size.height / 2 - 14))
+                }
                 // bars of energy
                 for i in 0..<n {
                     let v = CGFloat(bins[i])

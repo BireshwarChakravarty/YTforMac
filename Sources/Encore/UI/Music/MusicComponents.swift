@@ -37,15 +37,18 @@ struct RemoteImage: View {
     @State private var image: NSImage?
 
     var body: some View {
-        ZStack {
-            Rectangle().fill(.white.opacity(0.07))
-            if let image = image ?? ImageCache.shared.cached(url) {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill).transition(.opacity)
-            } else {
-                Image(systemName: "music.note").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white.opacity(0.3))
+        // The frame decides the size; the picture fills it and is cropped to it
+        // (a wide video thumbnail in a square slot shows its middle).
+        Rectangle().fill(.white.opacity(0.07))
+            .overlay {
+                if let image = image ?? ImageCache.shared.cached(url) {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fill).transition(.opacity)
+                } else {
+                    Image(systemName: "music.note").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white.opacity(0.3))
+                }
             }
-        }
-        .clipShape(circle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)))
+            .clipped()
+            .clipShape(circle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)))
         .task(id: url) {
             guard let url else { return }
             let loaded = await ImageCache.shared.image(url)
@@ -118,6 +121,8 @@ struct SongRow: View {
     var playlistId: String?
     var index: Int?
     var showArt = true
+    /// In a multi-column grid: no album column, so the title gets the room.
+    var compact = false
     @Environment(AppModel.self) private var model
     @State private var hovering = false
 
@@ -134,7 +139,7 @@ struct SongRow: View {
             }
             if showArt {
                 RemoteImage(url: item.thumbnail, cornerRadius: 6)
-                    .frame(width: item.wide ? 64 : 42, height: 42)
+                    .frame(width: item.wide && !compact ? 64 : 42, height: 42)
                     .overlay {
                         if index == nil, playing { EqualizerGlyph(color: .white).padding(4).background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6)) }
                     }
@@ -145,7 +150,7 @@ struct SongRow: View {
                 Text(subtitle).font(Theme.Fonts.body(12)).foregroundStyle(Glow.text3).lineLimit(1)
             }
             Spacer(minLength: 8)
-            if let album = item.album, !list.isEmpty {
+            if let album = item.album, !list.isEmpty, !compact {
                 Text(album.name).font(Theme.Fonts.body(12)).foregroundStyle(Glow.text3).lineLimit(1)
                     .frame(maxWidth: 220, alignment: .leading)
             }
@@ -270,9 +275,15 @@ struct ShelfView: View {
                 }
             }
             if shelf.style == .list {
-                let columns = shelf.items.count > 6 ? 3 : (shelf.items.count > 3 ? 2 : 1)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .leading), count: columns), spacing: 2) {
-                    ForEach(shelf.items) { item in SongRow(item: item, list: shelf.items, playlistId: playlistId) }
+                if shelf.items.count <= 4 {
+                    VStack(spacing: 2) {
+                        ForEach(shelf.items) { item in SongRow(item: item, list: shelf.items, playlistId: playlistId) }
+                    }
+                } else {
+                    // As many columns as fit with room for a readable title.
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 330), spacing: 14, alignment: .leading)], spacing: 2) {
+                        ForEach(shelf.items) { item in SongRow(item: item, list: shelf.items, playlistId: playlistId, compact: true) }
+                    }
                 }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
