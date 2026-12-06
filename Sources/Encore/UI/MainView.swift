@@ -94,7 +94,6 @@ struct ContentArea: View {
 
         VStack(spacing: 0) {
             ZStack {
-                GlowBackground()
                 WebViewHost(webView: model.browser.webView)
                     .opacity(showBrowser ? 1 : 0)
                     .allowsHitTesting(showBrowser)
@@ -120,6 +119,9 @@ struct ContentArea: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        // Behind the content (not in its layout), so it can run under the toolbar
+        // and sidebar without pushing the content there too.
+        .background { GlowBackground() }
         .animation(.easeInOut(duration: 0.25), value: destination)
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: showBar)
     }
