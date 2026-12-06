@@ -75,7 +75,24 @@ struct EncoreCommands: Commands {
                 ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
                     Button(r == 1 ? "Normal" : "\(r.formatted())×") { model.player.setRate(r) }
                 }
+                Divider()
+                Toggle("Keep Pitch", isOn: Binding(get: { model.settings.keepPitch },
+                                                   set: { model.settings.keepPitch = $0; model.player.applyKeepPitch() }))
             }
+            Menu("Loop a Section") {
+                Button("Set Loop Start (A)") { model.extras.setLoopStart() }
+                    .keyboardShortcut("[", modifiers: [.command, .option])
+                Button("Set Loop End (B)") { model.extras.setLoopEnd() }
+                    .keyboardShortcut("]", modifiers: [.command, .option])
+                Button("Stop Looping") { model.extras.clearLoop() }
+                    .disabled(model.extras.loop == nil)
+            }
+            .disabled(!model.player.hasMedia)
+            Button("Start Radio from This Song") { model.player.startRadio() }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(!model.player.hasMedia)
+            Button("AirPlay\u{2026}") { model.player.showAirPlay() }
+                .disabled(!model.player.hasMedia)
             Menu("Between Tracks") {
                 ForEach(TransitionMode.allCases) { mode in
                     Button {

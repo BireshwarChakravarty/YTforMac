@@ -51,6 +51,29 @@ final class PlaybackExtras {
         ("preview", "Previews and recaps"),
     ]
 
+    // MARK: A-B repeat
+
+    /// A stretch of the playing track, played over and over (B unset: only A chosen so far).
+    private(set) var loop: (a: Double, b: Double?)?
+
+    func setLoopStart() {
+        let t = player.position()
+        if let b = loop?.b, b > t + 0.5 { loop = (t, b) } else { loop = (t, nil) }
+        toast?("Loop start set at \(Self.clock(t))", "repeat", nil, nil)
+    }
+
+    func setLoopEnd() {
+        let t = player.position()
+        guard let a = loop?.a, t > a + 0.5 else {
+            toast?("Set the loop start first", "repeat", nil, nil)
+            return
+        }
+        loop = (a, t)
+        toast?("Looping \(Self.clock(a))–\(Self.clock(t))", "repeat", "Stop", { [weak self] in self?.clearLoop() })
+    }
+
+    func clearLoop() { loop = nil }
+
     // MARK: Plumbing
 
     private let player: PlayerEngine
@@ -84,6 +107,7 @@ final class PlaybackExtras {
     @ObservationIgnored private var estimateAt = Date.distantPast
     @ObservationIgnored private var lastPeek = Date.distantPast
     @ObservationIgnored private var upNextTask: Task<Void, Never>?
+    @ObservationIgnored private var silentSince: Date?
 
     // MARK: Up next and the mix plan (for the UI)
 
@@ -119,6 +143,8 @@ final class PlaybackExtras {
         chapters = []
         segments = []
         skipped = []
+        loop = nil
+        silentSince = nil
         loadTask?.cancel()
         guard !currentId.isEmpty else { return }
         if case .endOfVideo = sleep, !previous.isEmpty {
@@ -158,6 +184,17 @@ final class PlaybackExtras {
         loadTask = Task { [weak self] in
             await self?.loadDetails(for: id)
         }
+        // YouTube moved on to a music video by itself (autoplay): in audio mode,
+        // switch to its album recording while it's just begun.
+        if !mixedIn, settings.mode == .audio, settings.preferAlbumVersions, player.playlistId.isEmpty {
+            Task { [weak self] in
+                guard let alt = await SongVersions.albumVersion(of: id), let self, id == self.currentId,
+                      !self.player.isAd, self.player.position() < 6,
+                      let url = URL(string: "https://www.youtube.com/watch?v=\(alt)") else { return }
+                self.player.load(url)
+                self.toast?("Playing the album version", "music.note", nil, nil)
+            }
+        }
         notifyTrackChange()
     }
 
@@ -179,6 +216,11 @@ final class PlaybackExtras {
         if settings.resumeLongVideos, player.duration > 600, !player.isLive, !player.isAd {
             ResumeStore.shared.record(id: player.videoId, position: t, duration: player.duration)
         }
+        // A-B repeat
+        if let l = loop, let b = l.b, player.isPlaying, t >= b {
+            player.seek(to: l.a)
+        }
+        skipEndSilence(t)
         mixTick(t)
         // Sleep timer
         switch sleep {
@@ -191,6 +233,22 @@ final class PlaybackExtras {
             if player.duration > 0, !player.isLive, player.duration - t <= 6, !fading, player.isPlaying {
                 fadeOutAndPause(over: max(1, player.duration - t - 0.4))
             }
+        }
+    }
+
+    /// Skip silence at the end: a track whose music is over but whose video
+    /// runs on in silence moves on to the next one.
+    private func skipEndSilence(_ t: Double) {
+        guard settings.skipEndSilence, player.isPlaying, !player.isAd, !player.isLive, !player.isMixing, loop == nil,
+              player.duration > 60, player.duration - t < 30, player.duration - t > 1.5,
+              let level = beats.relativeLevel, level < 0.04 else {
+            silentSince = nil
+            return
+        }
+        if silentSince == nil { silentSince = Date() }
+        if let s = silentSince, Date().timeIntervalSince(s) > 2.5 {
+            silentSince = nil
+            player.next()
         }
     }
 

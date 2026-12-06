@@ -17,7 +17,8 @@ let package = Package(
                 .linkedFramework("MediaPlayer"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("Speech"),
-                .linkedFramework("AVFoundation")
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("Carbon")
             ]
         )
     ]

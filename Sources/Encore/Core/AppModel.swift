@@ -18,6 +18,10 @@ final class AppModel {
     @ObservationIgnored private(set) var nowPlaying: NowPlayingCenter!
     /// SponsorBlock, chapters, the sleep timer, resume and notifications.
     let extras: PlaybackExtras
+    /// Last.fm and ListenBrainz.
+    let scrobbler: Scrobbler
+    @ObservationIgnored let discord = DiscordPresence()
+    @ObservationIgnored private var discordActivity: DiscordPresence.Activity?
 
     /// The selected sidebar destination in the main window.
     var destination: Destination = .home
@@ -36,6 +40,7 @@ final class AppModel {
         audioTap = tap
         player = PlayerEngine(settings: AppSettings.shared)
         extras = PlaybackExtras(player: player, settings: AppSettings.shared, beats: tap.beats)
+        scrobbler = Scrobbler(player: player)
         browser = BrowserEngine(settings: AppSettings.shared)
         nowPlaying = NowPlayingCenter(player: player)
         lyrics.player = player
@@ -49,6 +54,7 @@ final class AppModel {
             self.nowPlaying.update()
             self.extras.update()
             self.visualizer.isPlaying = self.player.isPlaying
+            self.updateDiscord()
             self.audioTap.setPlaying(self.player.isPlaying)
             if self.settings.visualizerStyle.isLyrics { self.refreshLyrics() }
         }
@@ -79,6 +85,8 @@ final class AppModel {
         }
         if player.hasMedia { destination = .nowPlaying }
         refreshAudioCapture()
+        applyConnections()
+        GlobalShortcuts.shared.setEnabled(settings.globalShortcuts)
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--show"), i + 1 < args.count, let d = Destination(rawValue: args[i + 1]) {
             select(d)
@@ -107,8 +115,21 @@ final class AppModel {
     // MARK: Navigation
 
     func play(_ url: URL) {
-        player.load(url)
         destination = .nowPlaying
+        // Audio mode: the album recording rather than the music video, when YouTube Music pairs one.
+        guard settings.mode == .audio, settings.preferAlbumVersions, !Self.inPlaylist(url),
+              let id = PlayerEngine.videoId(from: url) else {
+            player.load(url)
+            return
+        }
+        Task {
+            let alt = await SongVersions.albumVersion(of: id)
+            player.load(alt.flatMap { URL(string: "https://www.youtube.com/watch?v=\($0)") } ?? url)
+        }
+    }
+
+    static func inPlaylist(_ url: URL) -> Bool {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "list" } == true
     }
 
     func browse(_ url: URL) {
@@ -218,6 +239,36 @@ final class AppModel {
     func cycleVisualizer() {
         settings.visualizerStyle = settings.visualizerStyle.next
         showToast(settings.visualizerStyle.title, symbol: settings.visualizerStyle.symbol)
+    }
+
+    // MARK: Connections
+
+    func applyConnections() {
+        discord.configure(clientId: settings.discordPresence ? settings.discordClientId : "")
+        discordActivity = nil
+        updateDiscord()
+    }
+
+    /// Discord's "Listening to": the song, its artwork and where in it we are.
+    /// Kept steady between updates, so Discord isn't sent the same thing again.
+    private func updateDiscord() {
+        guard settings.discordPresence, !settings.discordClientId.isEmpty else { return }
+        guard player.hasMedia, !player.isAd, !player.title.isEmpty else {
+            if discordActivity != nil { discordActivity = nil; discord.update(nil) }
+            return
+        }
+        let start = Date().addingTimeInterval(-player.position())
+        let end = player.duration > 0 && !player.isLive ? start.addingTimeInterval(player.duration / max(0.1, player.rate)) : nil
+        var a = DiscordPresence.Activity(title: player.title, artist: player.author,
+                                         artworkURL: "https://i.ytimg.com/vi/\(player.videoId)/hqdefault.jpg",
+                                         url: "https://www.youtube.com/watch?v=\(player.videoId)",
+                                         start: start, end: end, paused: !player.isPlaying)
+        if let last = discordActivity, last.title == a.title, last.paused == a.paused, abs(last.start.timeIntervalSince(a.start)) < 3 {
+            a = last
+        }
+        guard a != discordActivity else { return }
+        discordActivity = a
+        discord.update(a)
     }
 
     // MARK: Appearance

@@ -246,3 +246,112 @@ enum NetEaseLyrics {
         return try? JSONDecoder().decode(T.self, from: result.0)
     }
 }
+
+// MARK: - Unison
+
+/// Unison (unison.betterlyrics.org): community-curated lyrics, keyed by the
+/// YouTube video itself, often word-synced (Apple-style TTML).
+enum UnisonLyrics {
+    static func lookup(videoId: String, query: LyricsQuery) async -> LyricsCandidate? {
+        guard !videoId.isEmpty, var c = URLComponents(string: "https://unison.betterlyrics.org/lyrics") else { return nil }
+        c.queryItems = [URLQueryItem(name: "v", value: videoId), URLQueryItem(name: "song", value: query.track),
+                        URLQueryItem(name: "artist", value: query.artist),
+                        URLQueryItem(name: "duration", value: String(Int(query.duration.rounded())))]
+        guard let url = c.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue(LRCLibLyrics.userAgent, forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let d = json["data"] as? [String: Any],
+              let format = d["format"] as? String, let text = d["lyrics"] as? String, !text.isEmpty else { return nil }
+        switch format {
+        case "ttml":
+            let lines = TTML.parse(text)
+            guard lines.filter({ !$0.text.isEmpty }).count >= 3 else { return nil }
+            return LyricsCandidate(lines: lines, source: .unison, exactVideo: true)
+        case "lrc":
+            let lines = LRC.parse(text)
+            guard lines.filter({ !$0.text.isEmpty }).count >= 3 else { return nil }
+            return LyricsCandidate(lines: lines, source: .unison, exactVideo: true)
+        case "plain":
+            return LyricsCandidate(plain: text.components(separatedBy: .newlines), source: .unison, exactVideo: true)
+        default:
+            return nil
+        }
+    }
+}
+
+/// Apple-style TTML lyrics: `<p begin end>` lines, optionally with `<span begin
+/// end>` words. Background vocals (role x-bg) are left out.
+enum TTML {
+    static func parse(_ text: String) -> [LyricLine] {
+        guard let data = text.data(using: .utf8) else { return [] }
+        let delegate = Collector()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        parser.parse()
+        return LRC.timed(delegate.lines)
+    }
+
+    /// "1:02:03.45", "02:03.45", "123.45s", "123.45", "1500ms".
+    static func seconds(_ s: String?) -> Double? {
+        guard var s = s?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
+        if s.hasSuffix("ms") { return Double(s.dropLast(2)).map { $0 / 1000 } }
+        if s.hasSuffix("s") { s.removeLast() }
+        let parts = s.split(separator: ":").map { Double($0) }
+        guard !parts.contains(where: { $0 == nil }) else { return nil }
+        return parts.compactMap { $0 }.reduce(0) { $0 * 60 + $1 }
+    }
+
+    private final class Collector: NSObject, XMLParserDelegate {
+        var lines: [(Double, Double, String, [(Double, Double, String)])] = []
+        private var line: (start: Double, end: Double, words: [(Double, Double, String)], text: String)?
+        private var span: (start: Double, end: Double, text: String)?
+        private var skipDepth = 0
+
+        func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?,
+                    attributes: [String: String]) {
+            let local = name.split(separator: ":").last.map(String.init) ?? name
+            let role = attributes["ttm:role"] ?? attributes["role"]
+            if skipDepth > 0 || role == "x-bg" || role == "x-translation" || role == "x-roman" { skipDepth += 1; return }
+            if local == "p" {
+                line = (TTML.seconds(attributes["begin"]) ?? 0, TTML.seconds(attributes["end"]) ?? 0, [], "")
+            } else if local == "span", line != nil {
+                span = (TTML.seconds(attributes["begin"]) ?? -1, TTML.seconds(attributes["end"]) ?? -1, "")
+            }
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            guard skipDepth == 0, line != nil else { return }
+            if span != nil { span!.text += string } else { line!.text += string }
+        }
+
+        func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+            let local = name.split(separator: ":").last.map(String.init) ?? name
+            if skipDepth > 0 { skipDepth -= 1; return }
+            if local == "span", let s = span, line != nil {
+                let w = s.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !w.isEmpty {
+                    // A span that continues the previous word (no space between) joins it.
+                    if s.start >= 0, !s.text.hasPrefix(" "), let last = line!.words.last,
+                       !(line!.text.hasSuffix(" ") || line!.text.isEmpty), abs(last.1 - s.start) < 0.001 {
+                        line!.words[line!.words.count - 1] = (last.0, s.end, last.2 + w)
+                    } else if s.start >= 0 {
+                        line!.words.append((s.start, s.end, w))
+                    }
+                    line!.text += s.text
+                }
+                span = nil
+            } else if local == "p", let l = line {
+                let text = l.text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    let end = l.end > 0 ? l.end : (l.words.last?.1 ?? l.start + 4)
+                    lines.append((l.start, end, text, l.words))
+                }
+                line = nil
+            }
+        }
+    }
+}

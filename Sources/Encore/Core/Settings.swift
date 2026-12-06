@@ -173,6 +173,16 @@ final class AppSettings {
     /// DJ Mix: time-stretch the incoming track to the outgoing one's tempo
     /// when both are known.
     var matchTempo: Bool { didSet { save(matchTempo, "matchTempo") } }
+    /// Move on when a track's video runs on in silence after the music.
+    var skipEndSilence: Bool { didSet { save(skipEndSilence, "skipEndSilence") } }
+    /// Speed changes keep the pitch (off: like a record, faster is higher).
+    var keepPitch: Bool { didSet { save(keepPitch, "keepPitch") } }
+    /// In audio mode, play a music video's album recording when YouTube Music pairs one (Premium).
+    var preferAlbumVersions: Bool { didSet { save(preferAlbumVersions, "preferAlbumVersions") } }
+    var discordPresence: Bool { didSet { save(discordPresence, "discordPresence") } }
+    var discordClientId: String { didSet { save(discordClientId, "discordClientId") } }
+    /// System-wide shortcuts (Control-Option-Command + P, arrows) while Encore is in the background.
+    var globalShortcuts: Bool { didSet { save(globalShortcuts, "globalShortcuts") } }
 
     // Session restore (not shown in Settings).
     var lastURL: String? { didSet { save(lastURL, "lastURL") } }
@@ -218,6 +228,12 @@ final class AppSettings {
         let bars = defaults.object(forKey: "mixBars") == nil ? 0 : defaults.integer(forKey: "mixBars")
         mixBars = bars == 16 || bars == 32 ? bars : 0
         matchTempo = bool("matchTempo", true)
+        skipEndSilence = bool("skipEndSilence", true)
+        keepPitch = bool("keepPitch", true)
+        preferAlbumVersions = bool("preferAlbumVersions", true)
+        discordPresence = bool("discordPresence", false)
+        discordClientId = defaults.string(forKey: "discordClientId") ?? ""
+        globalShortcuts = bool("globalShortcuts", true)
         lastURL = defaults.string(forKey: "lastURL")
         lastPosition = double("lastPosition", 0)
         lastVolume = double("lastVolume", 100)

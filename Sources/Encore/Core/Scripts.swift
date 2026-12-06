@@ -280,7 +280,7 @@ enum Scripts {
       // Fades are a gain on top, applied through YouTube's own setVolume so the
       // player's loudness normalisation keeps working and nothing fights it.
       let userVol = null, userMuted = null, gain = isStandby ? 0 : 1;
-      let ramp = null, rampTimer = null, lastEnforce = 0, outgoing = false;
+      let ramp = null, rampTimer = null, lastEnforce = 0, outgoing = false, keepPitch = true;
 
       // ---------- Player access ----------
       const player = () => document.getElementById('movie_player');
@@ -481,6 +481,7 @@ enum Scripts {
         v.addEventListener('volumechange', onVolume);
         v.addEventListener('timeupdate', onTime);
         v.addEventListener('loadeddata', scheduleQuality);
+        try { v.preservesPitch = keepPitch; } catch (e) {}
         enforce();
       };
 
@@ -665,6 +666,13 @@ enum Scripts {
         prepareStandby(vol, m) { userVol = Math.max(0, Math.min(100, +vol || 0)); userMuted = !!m; ramp = null; gain = 0; enforce(); },
         stop() { outgoing = true; const v = video(); try { v && v.pause(); } catch (e) {} call('pauseVideo'); },
         setRate(r) { const v = video(); if (call('setPlaybackRate', r) === undefined && v) v.playbackRate = r; },
+        setKeepPitch(on) { keepPitch = !!on; const v = video(); if (v) { try { v.preservesPitch = keepPitch; } catch (e) {} } },
+        // AirPlay: WebKit's own speaker picker for the playing video.
+        showAirPlay() {
+          const v = video();
+          if (v && v.webkitShowPlaybackTargetPicker) { try { v.webkitShowPlaybackTargetPicker(); return true; } catch (e) {} }
+          return false;
+        },
         setQuality(q) { settings.quality = q; applyQuality(); scheduleQuality(); },
         setCinema(on) { settings.cinema = !!on; applyCinema(); },
         setHideVideo(on) { addCinemaStyle(); document.documentElement.classList.toggle('encore-hide-player', !!on); },

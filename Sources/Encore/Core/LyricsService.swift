@@ -41,6 +41,7 @@ enum LyricsSource: String {
     case netease = "NetEase"
     case captions = "YouTube captions"
     case autoCaptions = "Auto-captions"
+    case unison = "Unison"
     case demo = "Demo"
 }
 
@@ -81,7 +82,16 @@ final class LyricsService {
     /// The track the current state belongs to.
     private(set) var trackKey = ""
     /// User nudge for out-of-sync lyrics, in seconds (positive shows lines later).
-    var offset: Double = 0
+    /// Remembered per video, so a song stays fixed the next time it plays.
+    var offset: Double = 0 {
+        didSet {
+            guard !trackKey.isEmpty, trackKey != "demo", offset != oldValue else { return }
+            var saved = UserDefaults.standard.dictionary(forKey: "lyricsOffsets") as? [String: Double] ?? [:]
+            if abs(offset) < 0.01 { saved.removeValue(forKey: trackKey) } else { saved[trackKey] = offset }
+            if saved.count > 1000 { saved.removeValue(forKey: saved.keys.first!) }
+            UserDefaults.standard.set(saved, forKey: "lyricsOffsets")
+        }
+    }
 
     var lines: [LyricLine] {
         if case .synced(let l, _) = state { return l }
@@ -139,7 +149,7 @@ final class LyricsService {
         // Wait for the duration so versions can be matched, but don't stall forever.
         guard duration > 0 || pendingSince(videoId) > 3 else { return }
         trackKey = videoId
-        offset = 0
+        offset = (UserDefaults.standard.dictionary(forKey: "lyricsOffsets") as? [String: Double])?[videoId] ?? 0
         alignTask?.cancel()
         stopListening()
         aligned = false
@@ -408,9 +418,11 @@ final class LyricsService {
         async let ytmTask = YouTubeMusicLyrics.lookup(videoId: videoId, region: region)
         async let lrcTask = LRCLibLyrics.lookup(query)
         async let neTask = NetEaseLyrics.lookup(query)
+        async let unisonTask = UnisonLyrics.lookup(videoId: videoId, query: query)
         let ytm = await ytmTask
         var candidates = await lrcTask
         if let n = await neTask { candidates.append(n) }
+        if let u = await unisonTask { candidates.append(u) }
         if let c = ytm.candidate { candidates.append(c) }
         let duration = query.duration > 0 ? query.duration : (ytm.meta?.duration ?? 0)
 
@@ -447,6 +459,7 @@ final class LyricsService {
             s += diff < 2 ? 40 : diff < 5 ? 28 : diff < 12 ? 10 : diff < 30 ? -15 : -60
         }
         if c.source == .lrclib { s += 2 }   // tie-break: LRCLIB timings are hand-checked
+        if c.source == .unison { s += 10 }  // curated for this very video, often word by word
         return s
     }
 
@@ -716,6 +729,24 @@ enum LRC {
         }
         cues.sort { $0.0 < $1.0 }
         return build(cues)
+    }
+
+    /// Lines with exact timings (TTML): (start, end, text, words as (start, end, text)).
+    /// Gaps of more than a few seconds become instrumental breaks.
+    static func timed(_ input: [(Double, Double, String, [(Double, Double, String)])]) -> [LyricLine] {
+        var lines: [LyricLine] = []
+        let sorted = input.filter { !$0.2.isEmpty }.sorted { $0.0 < $1.0 }
+        for (i, l) in sorted.enumerated() {
+            if let last = lines.last, !last.text.isEmpty, l.0 - last.end > 4 {
+                lines.append(LyricLine(id: lines.count, start: last.end, end: l.0, text: "", words: []))
+            }
+            let nextStart = i + 1 < sorted.count ? sorted[i + 1].0 : l.1 + 4
+            let end = l.1 > l.0 ? l.1 : min(nextStart, l.0 + 6)
+            let words = l.3.isEmpty ? estimate(l.2, start: l.0, end: end)
+                : l.3.map { LyricLine.Word(text: $0.2, start: $0.0, end: $0.1 > $0.0 ? $0.1 : end) }
+            lines.append(LyricLine(id: lines.count, start: l.0, end: end, text: l.2, words: words))
+        }
+        return lines
     }
 
     /// Lines from caption cues (start, end, text).

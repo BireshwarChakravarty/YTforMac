@@ -96,7 +96,7 @@ struct NowPlayingView: View {
                 // Transport centred under the scrubber, the secondary actions and
                 // volume at the right; side by side when the window is narrow.
                 GeometryReader { geo in
-                    if geo.size.width >= 790 {
+                    if geo.size.width >= 900 {
                         ZStack {
                             TransportControls(size: .large, showSkips: true)
                             HStack { Spacer(minLength: 0); actions }
@@ -130,6 +130,8 @@ extension NowPlayingView {
         HStack(spacing: 4) {
             IconButton(symbol: "arrow.up.left.and.arrow.down.right", size: 14, help: "Full-screen visualiser (\u{21E7}\u{2318}F)") { model.toggleImmersive() }
             IconButton(symbol: "pip.enter", size: 14, help: "Mini player") { MiniPlayerController.shared.toggle() }
+            IconButton(symbol: "dot.radiowaves.left.and.right", size: 14, help: "Start radio from this song (\u{21E7}\u{2318}R)") { model.player.startRadio() }
+            IconButton(symbol: "airplayaudio", size: 14, help: "AirPlay") { model.player.showAirPlay() }
             IconButton(symbol: "link", size: 14, help: "Copy link") { model.copyCurrentLink() }
             VolumeControl(width: 100).padding(.leading, 6)
         }

@@ -296,6 +296,17 @@ final class PlayerEngine: NSObject {
     }
 
     func setRate(_ value: Double) { run("window.__encore && window.__encore.setRate(\(value))") }
+    func applyKeepPitch() { forEachDeck { self.run("window.__encore && window.__encore.setKeepPitch(\(self.settings.keepPitch))", on: $0) } }
+    func showAirPlay() { run("window.__encore && window.__encore.showAirPlay()") }
+
+    /// Radio from the playing track: YouTube's endless mix of songs like it.
+    func startRadio() {
+        guard hasMedia, let url = URL(string: "https://www.youtube.com/watch?v=\(videoId)&list=RD\(videoId)") else { return }
+        let t = Int(position())
+        var c = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        if t > 3 { c?.queryItems?.append(URLQueryItem(name: "t", value: "\(t)s")) }
+        load(c?.url ?? url)
+    }
 
     /// The current video's description (for chapters), once YouTube has it for this video.
     func videoDescription() async -> String? {
@@ -350,17 +361,32 @@ final class PlayerEngine: NSObject {
             guard let self else { return }
             guard let string = result as? String, !string.isEmpty, let raw = URL(string: string),
                   let url = Self.normalize(raw), let id = Self.videoId(from: url), id != self.videoId,
-                  var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                  let original = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
                 done(nil); return
             }
             if id == self.standbyId { done(id); return }   // already loading, ready or ruled out
-            self.resetStandby()
-            self.standbyId = id
-            self.standbyURL = url
-            self.standbyLoadedAt = Date()
-            c.fragment = "encore-standby"
-            self.standbyView.load(URLRequest(url: c.url ?? url))
-            done(id)
+            // Audio mode: the next track's album recording, when there is one.
+            let wantsAlbum = self.settings.mode == .audio && self.settings.preferAlbumVersions && !AppModel.inPlaylist(url)
+            Task { @MainActor in
+                var c = original
+                var nextId = id
+                var nextURL = url
+                if wantsAlbum, let alt = await SongVersions.albumVersion(of: id),
+                   let altURL = URL(string: "https://www.youtube.com/watch?v=\(alt)"),
+                   let altC = URLComponents(url: altURL, resolvingAgainstBaseURL: false) {
+                    nextId = alt
+                    nextURL = altURL
+                    c = altC
+                }
+                guard !self.isMixing else { done(nil); return }
+                self.resetStandby()
+                self.standbyId = nextId
+                self.standbyURL = nextURL
+                self.standbyLoadedAt = Date()
+                c.fragment = "encore-standby"
+                self.standbyView.load(URLRequest(url: c.url ?? nextURL))
+                done(nextId)
+            }
         }
     }
 
@@ -517,7 +543,8 @@ final class PlayerEngine: NSObject {
     /// A freshly loaded page only knows the settings from launch; bring it up to date.
     private func syncSettings(_ deck: WKWebView) {
         run("""
-        window.__encore && (window.__encore.setQuality('\(settings.effectiveQuality.rawValue)'),
+        window.__encore && (window.__encore.setKeepPitch(\(settings.keepPitch)),
+                            window.__encore.setQuality('\(settings.effectiveQuality.rawValue)'),
                             window.__encore.setCinema(\(settings.cinemaLayout)),
                             window.__encore.setAutoSkipAds(\(settings.autoSkipAds)),
                             window.__encore.setDismissStillWatching(\(settings.dismissStillWatching)))

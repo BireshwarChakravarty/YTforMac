@@ -175,6 +175,16 @@ struct ScrubberView: View {
                                 }
                                 .help(model.extras.mixLabel)
                         }
+                        // A-B repeat: the looping stretch.
+                        if let loop = model.extras.loop, !player.isAd, !player.isLive {
+                            let a = geo.size.width * min(1, max(0, loop.a / duration))
+                            let b = loop.b.map { geo.size.width * min(1, max(0, $0 / duration)) } ?? a + 3
+                            Capsule()
+                                .fill(Color.white.opacity(0.35))
+                                .frame(width: max(3, b - a), height: height + 6)
+                                .offset(x: a)
+                                .allowsHitTesting(false)
+                        }
                         Capsule()
                             .fill(LinearGradient(colors: player.isAd ? [.yellow, .orange] : player.palette.gradient,
                                                  startPoint: .leading, endPoint: .trailing))
@@ -207,6 +217,11 @@ struct ScrubberView: View {
                 }
                 .frame(height: 16)
                 .onHover { hovering = $0 }
+                .contextMenu {
+                    Button("Set Loop Start (A) Here") { model.extras.setLoopStart() }
+                    Button("Set Loop End (B) Here") { model.extras.setLoopEnd() }
+                    if model.extras.loop != nil { Button("Stop Looping") { model.extras.clearLoop() } }
+                }
                 Text(player.isLive ? "LIVE" : formatTime(player.duration))
                     .foregroundStyle(player.isLive ? Theme.Palette.coral : Theme.Palette.textTertiary)
                     .frame(width: compact ? 38 : 50, alignment: .trailing)
