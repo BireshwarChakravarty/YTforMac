@@ -328,51 +328,80 @@ struct GradientButtonStyle: ButtonStyle {
     }
 }
 
-/// The Encore logo mark (play triangle + two sound arcs), drawn natively.
-/// Encore's mark: a play button inside a loop that comes round again (an
-/// encore). Drawn from the app icon's geometry (design/AppIcon.html, 1024 px).
+/// Encore's mark: a play button inside a loop that comes back round (an
+/// encore), drawn around a centre. The loop is a circle concentric with the
+/// centre, the play triangle sits on its centroid, and the arrowhead is
+/// symmetric about the loop's line (design/AppIcon.svg uses the same numbers).
 enum EncoreMarkGeometry {
-    /// The loop's centre line (stroke it 74 units wide, round caps).
-    static func loop(_ p: (Double, Double) -> CGPoint, _ s: Double) -> Path {
+    /// Loop stroke width for a loop of radius `r`.
+    static func stroke(_ r: CGFloat) -> CGFloat { r * 0.25 }
+
+    private static let start = -24.0 * .pi / 180     // the loop's round end
+    private static let end = 276.0 * .pi / 180       // the arrowhead's base
+
+    /// The loop (stroke it, butt-ended; `startCap` rounds its start).
+    static func loop(center c: CGPoint, r: CGFloat) -> Path {
         var path = Path()
-        path.addArc(center: p(512, 516), radius: 252 * s, startAngle: .degrees(28), endAngle: .degrees(312), clockwise: false)
+        let steps = 96
+        for i in 0...steps {
+            let a = start + (end - start) * Double(i) / Double(steps)   // clockwise on screen (y down)
+            let pt = CGPoint(x: c.x + r * cos(a), y: c.y + r * sin(a))
+            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
         return path
     }
-    static func arrow(_ p: (Double, Double) -> CGPoint) -> Path {
+
+    static func startCap(center c: CGPoint, r: CGFloat) -> Path {
+        let w = stroke(r)
+        let p = CGPoint(x: c.x + r * cos(start), y: c.y + r * sin(start))
+        return Path(ellipseIn: CGRect(x: p.x - w / 2, y: p.y - w / 2, width: w, height: w))
+    }
+
+    /// The arrowhead: isosceles, its base square to the loop, pointing along it.
+    static func arrow(center c: CGPoint, r: CGFloat) -> Path {
+        let w = stroke(r)
+        let e = CGPoint(x: c.x + r * cos(end), y: c.y + r * sin(end))
+        let t = CGPoint(x: -sin(end), y: cos(end)), n = CGPoint(x: cos(end), y: sin(end))
+        let half = w * 1.05, len = w * 1.55
         var path = Path()
-        path.move(to: p(721.5, 271.4)); path.addLine(to: p(741.6, 383.6)); path.addLine(to: p(627.8, 375.4)); path.closeSubpath()
+        path.move(to: CGPoint(x: e.x + n.x * half, y: e.y + n.y * half))
+        path.addLine(to: CGPoint(x: e.x + t.x * len, y: e.y + t.y * len))
+        path.addLine(to: CGPoint(x: e.x - n.x * half, y: e.y - n.y * half))
+        path.closeSubpath()
         return path
     }
-    static func play(_ p: (Double, Double) -> CGPoint) -> Path {
+
+    /// The play triangle, its centroid on the centre.
+    static func play(center c: CGPoint, r: CGFloat) -> Path {
+        let t = r * 0.56
         var path = Path()
-        path.move(to: p(462, 398)); path.addLine(to: p(632, 504)); path.addLine(to: p(462, 610)); path.closeSubpath()
+        path.move(to: CGPoint(x: c.x - t * 0.5, y: c.y - t * 0.866))
+        path.addLine(to: CGPoint(x: c.x + t, y: c.y))
+        path.addLine(to: CGPoint(x: c.x - t * 0.5, y: c.y + t * 0.866))
+        path.closeSubpath()
         return path
-    }
-    /// Maps the mark's 1024-unit space into `size`, fitted and centred.
-    static func mapping(_ size: CGSize) -> (s: Double, p: (Double, Double) -> CGPoint) {
-        let s = min(size.width, size.height) / 600
-        let ox = size.width / 2 - 507 * s, oy = size.height / 2 - 518 * s
-        return (s, { x, y in CGPoint(x: ox + x * s, y: oy + y * s) })
     }
 }
 
+/// The logo as it appears in the app: the app icon's glowing centre disc
+/// (amber, rose, violet) with the white mark on it.
 struct EncoreMark: View {
     var body: some View {
         Canvas { ctx, size in
-            let (s, p) = EncoreMarkGeometry.mapping(size)
-            let ring = GraphicsContext.Shading.linearGradient(
-                Gradient(colors: [Color(red: 1, green: 0.6, blue: 0.32), Color(red: 1, green: 0.24, blue: 0.55), Color(red: 0.54, green: 0.36, blue: 1)]),
-                startPoint: p(260, 780), endPoint: p(760, 260))
-            ctx.stroke(EncoreMarkGeometry.loop(p, s), with: ring, style: StrokeStyle(lineWidth: 74 * s, lineCap: .round))
-            let arrow = EncoreMarkGeometry.arrow(p)
-            let violet = Color(red: 0.56, green: 0.38, blue: 1)
-            ctx.fill(arrow, with: .color(violet))
-            ctx.stroke(arrow, with: .color(violet), style: StrokeStyle(lineWidth: 22 * s, lineJoin: .round))
-            let play = EncoreMarkGeometry.play(p)
-            let white = GraphicsContext.Shading.linearGradient(Gradient(colors: [.white, Color(red: 1, green: 0.82, blue: 0.9)]),
-                                                                startPoint: p(460, 400), endPoint: p(630, 610))
-            ctx.fill(play, with: white)
-            ctx.stroke(play, with: white, style: StrokeStyle(lineWidth: 26 * s, lineJoin: .round))
+            let side = min(size.width, size.height)
+            let c = CGPoint(x: size.width / 2, y: size.height / 2)
+            let disc = Path(ellipseIn: CGRect(x: c.x - side / 2, y: c.y - side / 2, width: side, height: side))
+            ctx.fill(disc, with: .linearGradient(
+                Gradient(colors: [Color(red: 1, green: 0.70, blue: 0.36), Color(red: 1, green: 0.37, blue: 0.49), Color(red: 0.60, green: 0.42, blue: 1)]),
+                startPoint: CGPoint(x: c.x - side / 2, y: c.y + side / 2), endPoint: CGPoint(x: c.x + side / 2, y: c.y - side / 2)))
+            let r = side * 0.29
+            let w = EncoreMarkGeometry.stroke(r)
+            ctx.stroke(EncoreMarkGeometry.loop(center: c, r: r), with: .color(.white), style: StrokeStyle(lineWidth: w, lineCap: .butt))
+            ctx.fill(EncoreMarkGeometry.startCap(center: c, r: r), with: .color(.white))
+            ctx.fill(EncoreMarkGeometry.arrow(center: c, r: r), with: .color(.white))
+            ctx.stroke(EncoreMarkGeometry.arrow(center: c, r: r), with: .color(.white), style: StrokeStyle(lineWidth: w * 0.18, lineJoin: .round))
+            ctx.fill(EncoreMarkGeometry.play(center: c, r: r), with: .color(.white))
+            ctx.stroke(EncoreMarkGeometry.play(center: c, r: r), with: .color(.white), style: StrokeStyle(lineWidth: w * 0.35, lineJoin: .round))
         }
     }
 }

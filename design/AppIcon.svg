@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" width="1024" height="1024">
+ <defs>
+  <!-- macOS icon squircle on the 1024 grid (824 content, 100 margin) -->
+  <clipPath id="sq"><rect x="100" y="100" width="824" height="824" rx="186" ry="186"></rect></clipPath>
+  <rect id="sqp" x="100" y="100" width="824" height="824" rx="186" ry="186"></rect>
+  <linearGradient id="amber" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffd27a"></stop><stop offset=".5" stop-color="#ff9a5c"></stop><stop offset="1" stop-color="#ff5f7e"></stop></linearGradient>
+  <linearGradient id="rings" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#ffb35c"></stop><stop offset=".55" stop-color="#ff5f7e"></stop><stop offset="1" stop-color="#9a6bff"></stop></linearGradient>
+  <radialGradient id="bgA" cx=".5" cy=".42" r=".75"><stop offset="0" stop-color="#3a2618"></stop><stop offset=".6" stop-color="#160f0c"></stop><stop offset="1" stop-color="#0a0707"></stop></radialGradient>
+  <radialGradient id="bgB" cx=".3" cy=".25" r=".9"><stop offset="0" stop-color="#3b1d2e"></stop><stop offset=".55" stop-color="#140c16"></stop><stop offset="1" stop-color="#08060b"></stop></radialGradient>
+  <radialGradient id="bgC" cx=".5" cy=".5" r=".75"><stop offset="0" stop-color="#26262c"></stop><stop offset="1" stop-color="#101013"></stop></radialGradient>
+  <radialGradient id="vinyl" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#191414"></stop><stop offset=".97" stop-color="#0d0a0a"></stop><stop offset="1" stop-color="#2a2020"></stop></radialGradient>
+  <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffcf8a" stop-opacity="0"></stop><stop offset=".45" stop-color="#ffcf8a" stop-opacity=".22"></stop><stop offset=".55" stop-color="#ff8a6a" stop-opacity=".18"></stop><stop offset="1" stop-color="#ff8a6a" stop-opacity="0"></stop></linearGradient>
+  <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="26"></feGaussianBlur></filter>
+  <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="10"></feGaussianBlur></filter>
+  <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#000" flood-opacity=".45"></feDropShadow></filter>
+ </defs>
+<g clip-path="url(#sq)">
+ <rect width="1024" height="1024" fill="url(#bgB)"/>
+ <circle cx="512" cy="512" r="300" fill="#ff7a59" opacity=".30" filter="url(#glow)"/>
+ <circle cx="512" cy="512" r="322" fill="none" stroke="url(#rings)" stroke-width="10" stroke-opacity="0.35"/><circle cx="512" cy="512" r="274" fill="none" stroke="url(#rings)" stroke-width="9" stroke-opacity="0.53"/><circle cx="512" cy="512" r="228" fill="none" stroke="url(#rings)" stroke-width="8" stroke-opacity="0.71"/><circle cx="512" cy="512" r="184" fill="none" stroke="url(#rings)" stroke-width="7" stroke-opacity="0.89"/>
+ <circle cx="512" cy="512" r="148" fill="url(#rings)"/>
+ <circle cx="512" cy="512" r="148" fill="none" stroke="#fff" stroke-opacity=".3" stroke-width="3"/>
+ <g transform="translate(512 512)"><path d="M 78.56 -34.98 A 86 86 0 1 1 8.99 -85.53" fill="none" stroke="#fff" stroke-width="21.5" stroke-linecap="butt"/>
+          <circle cx="78.56" cy="-34.98" r="10.75" fill="#fff"/>
+          <path d="M 11.35 -107.98 L 42.13 -82.05 L 6.63 -63.08 Z" fill="#fff" stroke="#fff" stroke-width="3.87" stroke-linejoin="round"/>
+          <path d="M -24.08 -41.71 L 48.16 0.00 L -24.08 41.71 Z" fill="#fff" stroke="#fff" stroke-width="7.52" stroke-linejoin="round"/></g>
+ 
+ <rect x="804" y="146" width="32" height="38" rx="8" fill="#efe6ee" opacity=".9"/>
+ <circle cx="820" cy="214" r="40" fill="#2a1c2a" stroke="#4a3346" stroke-width="6"/>
+ <path d="M 820 214 L 872 438 L 744 650" fill="none" stroke="#efe6ee" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+ <circle cx="820" cy="214" r="14" fill="#9a9aa3"/>
+ <rect x="-32" y="-19" width="64" height="38" rx="9" fill="#efe6ee" transform="translate(744 650) rotate(121.1)"/>
+ </g><use href="#sqp" fill="none" stroke="#fff" stroke-opacity=".08" stroke-width="3"/></svg>

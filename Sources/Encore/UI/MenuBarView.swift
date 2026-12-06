@@ -118,23 +118,25 @@ enum MenuBarIcon {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: true) { rect in
             guard let cg = NSGraphicsContext.current?.cgContext else { return false }
-            let (s, p) = EncoreMarkGeometry.mapping(CGSize(width: rect.width, height: rect.height))
+            let c = CGPoint(x: rect.midX, y: rect.midY)
+            let r = rect.width * 0.36
+            let w = EncoreMarkGeometry.stroke(r) * 1.1
             cg.setFillColor(NSColor.black.cgColor)
             cg.setStrokeColor(NSColor.black.cgColor)
-            cg.setLineCap(.round)
-            cg.setLineJoin(.round)
-            cg.setLineWidth(80 * s)
-            cg.addPath(EncoreMarkGeometry.loop(p, s).cgPath)
+            cg.setLineWidth(w)
+            cg.setLineCap(.butt)
+            cg.addPath(EncoreMarkGeometry.loop(center: c, r: r).cgPath)
             cg.strokePath()
-            cg.setLineWidth(24 * s)
-            cg.addPath(EncoreMarkGeometry.arrow(p).cgPath)
-            cg.drawPath(using: .fillStroke)
-            cg.addPath(EncoreMarkGeometry.play(p).cgPath)
+            cg.addPath(EncoreMarkGeometry.startCap(center: c, r: r).cgPath)
+            cg.fillPath()
+            cg.addPath(EncoreMarkGeometry.arrow(center: c, r: r).cgPath)
+            cg.fillPath()
+            cg.setLineJoin(.round)
+            cg.addPath(EncoreMarkGeometry.play(center: c, r: r).cgPath)
             if playing {
-                cg.setLineWidth(30 * s)
-                cg.drawPath(using: .fillStroke)
+                cg.fillPath()
             } else {
-                cg.setLineWidth(46 * s)
+                cg.setLineWidth(w * 0.7)
                 cg.strokePath()
             }
             return true
